@@ -917,13 +917,13 @@ file_read(File file, Rng1U64 rng, void *out_data)
   U64 total_num_bytes_left_to_read = total_num_bytes_to_read;
   for(;total_num_bytes_left_to_read > 0;)
   {
-    int read_result = pread(fd, (U8 *)out_data + total_num_bytes_read, total_num_bytes_left_to_read, rng.min + total_num_bytes_read);
-    if(read_result >= 0)
+    ssize_t read_result = pread(fd, (U8 *)out_data + total_num_bytes_read, total_num_bytes_left_to_read, rng.min + total_num_bytes_read);
+    if(read_result > 0)
     {
       total_num_bytes_read += read_result;
       total_num_bytes_left_to_read -= read_result;
     }
-    else if(errno != EINTR)
+    else if(read_result == 0 || errno != EINTR)
     {
       break;
     }
@@ -941,13 +941,13 @@ file_write(File file, Rng1U64 rng, void *data)
   U64 total_num_bytes_left_to_write = total_num_bytes_to_write;
   for(;total_num_bytes_left_to_write > 0;)
   {
-    int write_result = pwrite(fd, (U8 *)data + total_num_bytes_written, total_num_bytes_left_to_write, rng.min + total_num_bytes_written);
-    if(write_result >= 0)
+    ssize_t write_result = pwrite(fd, (U8 *)data + total_num_bytes_written, total_num_bytes_left_to_write, rng.min + total_num_bytes_written);
+    if(write_result > 0)
     {
       total_num_bytes_written += write_result;
       total_num_bytes_left_to_write -= write_result;
     }
-    else if(errno != EINTR)
+    else if(write_result == 0 || errno != EINTR)
     {
       break;
     }
