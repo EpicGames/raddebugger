@@ -2432,6 +2432,7 @@ rb_thread_entry_point(void *p)
   //////////////////////////////
   //- rjf: write outputs
   //
+  B32 output_write_failed = 0;
   if(lane_idx() == 0 && output_valid)
   {
     if(output_path.size != 0) ProfScope("write outputs [file]")
@@ -2443,21 +2444,41 @@ rb_thread_entry_point(void *p)
       }
       else
       {
+        output_write_failed = 1;
         log_user_errorf("ERROR: failed to write file %S\n", output_path);
       }
     }
     else ProfScope("write outputs [stdout]")
     {
-      for(String8Node *n = output_blobs.first; n != 0; n = n->next)
+      for EachNode(n, String8Node, output_blobs.first)
       {
         for(U64 off = 0; off < n->string.size;)
         {
           U64 size_to_write = Min(n->string.size - off, GB(2));
-          fwrite(n->string.str + off, size_to_write, 1, stdout);
+          if(fwrite(n->string.str + off, 1, size_to_write, stdout) != size_to_write)
+          {
+            output_write_failed = 1;
+            break;
+          }
           off += size_to_write;
         }
+        
+        if(output_write_failed) { break; }
       }
-      log_info(str8_lit("Results written to stdout"));
+
+      if(fflush(stdout) != 0)
+      {
+        output_write_failed = 1;
+      }
+      
+      if(output_write_failed)
+      {
+        log_user_errorf("ERROR: failed to write stdout\n");
+      }
+      else
+      {
+        log_info(str8_lit("Results written to stdout"));
+      }
     }
   }
   lane_sync();
@@ -2490,5 +2511,8 @@ rb_thread_entry_point(void *p)
         fprintf(stderr, "%.*s\n", str8_varg(n->string));
       }
     }
+
+    // DO NOT return success exit code when output file write failed!
+    if(output_write_failed) { exit(1); }
   }
 }
