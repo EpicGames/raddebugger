@@ -70,6 +70,55 @@ struct D2R_UnitDedupedTagMap
 };
 
 ////////////////////////////////
+// Common Symbol Attributes
+
+#define D2R_CommonAttrib_XList \
+  X(name,            Name)           \
+  X(linkname,        LinkageName)    \
+  X(type,            Type)           \
+  X(inline,          Inline)         \
+  X(ranges,          Ranges)         \
+  X(lopc,            LowPc)          \
+  X(hipc,            HighPc)         \
+  X(constval,        ConstValue)     \
+  X(location,        Location)       \
+  X(framebase,       FrameBase)      \
+  X(external,        External)       \
+  X(decl,            Declaration)    \
+  X(abstract_origin, AbstractOrigin) \
+  X(specification,   Specification)  \
+  // end of list
+
+typedef enum D2R_CommonAttrib
+{
+#define X(id, kind) D2R_CommonAttrib_##kind,
+  D2R_CommonAttrib_XList
+#undef X
+  D2R_CommonAttrib_COUNT
+} D2R_CommonAttrib;
+
+typedef struct D2R_CommonAttribs
+{
+  DW2_Attrib *v[D2R_CommonAttrib_COUNT];
+  DW2_Attrib inherited[D2R_CommonAttrib_COUNT];
+} D2R_CommonAttribs;
+
+////////////////////////////////
+// Lightweight Name Space
+
+typedef struct D2R_NameNode D2R_NameNode;
+struct D2R_NameNode
+{
+  D2R_NameNode   *next;
+  D2R_NameNode   *parent;
+  U64             info_off;
+  U64             ref_offs[3]; // origin/specification in attribute order, then namespace extension
+  String8         name;
+  RDIM_Namespace *ns;
+  RDIM_Symbol    *symbol;
+};
+
+////////////////////////////////
 //~ rjf: Conversion Stage Inputs (New)
 
 typedef struct D2R_ConvertParams D2R_ConvertParams;
@@ -84,6 +133,8 @@ struct D2R_ConvertParams
   PathStyle path_style;
   RDIM_SubsetFlags subset_flags;
   B32 deterministic;
+  B32 skip_exe_hash;
+  B32 single_symbol_name; // keep linkage only when the primary name is empty
 };
 
 ////////////////////////////////

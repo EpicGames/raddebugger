@@ -15,14 +15,16 @@ global LNK_CmdSwitch g_switch_map[] =
   { LNK_Tool_All,    LNK_CmdSwitch_Brepro,             0, LNK_CmdValueKind_Null,   "BREPRO",               "",                               "Equivalent to '/RAD_TIME_STAMP:0'."                           },
   { LNK_Tool_Linker, LNK_CmdSwitch_Debug,              0, LNK_CmdValueKind_Scalar, "DEBUG",                "[:{FULL|NONE}]",                 "Controls debug info level."                                   },
   { LNK_Tool_Linker, LNK_CmdSwitch_DefaultLib,         1, LNK_CmdValueKind_Scalar, "DEFAULTLIB",           ":LIBNAME",                       "Set default library."                                         },
-  { LNK_Tool_Linker, LNK_CmdSwitch_Def,                1, LNK_CmdValueKind_Scalar, "DEF",                  ":FILENAME",                      "Read exports from a module-definition file."                  },
+  { LNK_Tool_Linker|LNK_Tool_Lib, 
+                     LNK_CmdSwitch_Def,                1, LNK_CmdValueKind_Scalar, "DEF",                  ":FILENAME",                      "Read exports from a module-definition file."                  },
   { LNK_Tool_Linker, LNK_CmdSwitch_Delay,              0, LNK_CmdValueKind_Scalar, "DELAY",                ":{NOBIND|UNLOAD}",               "Controls emission of unload and bind tables."                 },
   { LNK_Tool_Linker, LNK_CmdSwitch_DelayLoad,          0, LNK_CmdValueKind_Scalar, "DELAYLOAD",            ":DLL",                           "Delay load DLL."                                              },
   { LNK_Tool_Linker, LNK_CmdSwitch_Dll,                0, LNK_CmdValueKind_Null,   "DLL",                  "",                               "Link to a DLL."                                               },
   { LNK_Tool_Linker, LNK_CmdSwitch_DisallowLib,        1, LNK_CmdValueKind_Scalar, "DISALLOWLIB",          ":LIBRARY",                       "Prevents LIBRARY from being linked.",                         },
   { LNK_Tool_Linker, LNK_CmdSwitch_DynamicBase,        0, LNK_CmdValueKind_Scalar, "DYNAMICBASE",          "[:NO]",                          "Enable random base address in the linked image."              },
   { LNK_Tool_Linker, LNK_CmdSwitch_Entry,              1, LNK_CmdValueKind_Scalar, "ENTRY",                ":FUNCTION",                      "Name of the entry point symbol."                              },
-  { LNK_Tool_Linker, LNK_CmdSwitch_Export,             1, LNK_CmdValueKind_List,   "EXPORT",               ":SYMBOL",                        "Create an export entry for SYMBOL."                           },
+  { LNK_Tool_Linker|LNK_Tool_Lib,
+                     LNK_CmdSwitch_Export,             1, LNK_CmdValueKind_List,   "EXPORT",               ":SYMBOL",                        "Create an export entry for SYMBOL."                           },
   { LNK_Tool_Linker, LNK_CmdSwitch_FailIfMismatch,     1, LNK_CmdValueKind_Scalar, "FAILIFMISMATCH",       "{id=value}",                     "Fails to link if same ids have conflicting values."           },
   { LNK_Tool_Linker, LNK_CmdSwitch_FileAlign,          0, LNK_CmdValueKind_Scalar, "FILEALIGN",            ":#",                             "Set section alignment in the file."                           },
   { LNK_Tool_Linker, LNK_CmdSwitch_Fixed,              0, LNK_CmdValueKind_Scalar, "FIXED",                "[:NO]",                          "Load the image at the default base address."                  },
@@ -32,7 +34,8 @@ global LNK_CmdSwitch g_switch_map[] =
   { LNK_Tool_Linker, LNK_CmdSwitch_GuardSym,           1, LNK_CmdValueKind_List,   "GUARDSYM",             ":SYMBOL,S",                      "MSVC guard symbol directive."                                 },
   { LNK_Tool_Linker, LNK_CmdSwitch_Heap,               0, LNK_CmdValueKind_List,   "HEAP",                 "RESERVE[,COMMIT]",               "Set reserve and commit size for the heap."                    },
   { LNK_Tool_Linker, LNK_CmdSwitch_HighEntropyVa,      0, LNK_CmdValueKind_Scalar, "HIGHENTROPYVA",        "[:NO]",                          "Indicate that image supports full 64-bit address space ASLR." },
-  { LNK_Tool_Linker, LNK_CmdSwitch_Ignore,             0, LNK_CmdValueKind_Scalar, "IGNORE",               ":#",                             "Ignore a warning."                                            },
+  { LNK_Tool_Linker|LNK_Tool_Lib,
+                     LNK_CmdSwitch_Ignore,             0, LNK_CmdValueKind_Scalar, "IGNORE",               ":#",                             "Ignore a warning."                                            },
   { LNK_Tool_Linker, LNK_CmdSwitch_ImpLib,             0, LNK_CmdValueKind_Scalar, "IMPLIB",               ":FILENAME",                      "Set file name for the import library."                        },
   { LNK_Tool_Linker, LNK_CmdSwitch_Include,            1, LNK_CmdValueKind_Scalar, "INCLUDE",              ":SYMBOL",                        "Force a link against SYMBOL."                                 },
   { LNK_Tool_Linker, LNK_CmdSwitch_InferAsanLibs,      1, LNK_CmdValueKind_Scalar, "INFERASANLIBS",        "[:NO]",                          "Infer Asan libraries from the link."                          },
@@ -40,7 +43,8 @@ global LNK_CmdSwitch g_switch_map[] =
   { LNK_Tool_Linker, LNK_CmdSwitch_LargeAddressAware,  0, LNK_CmdValueKind_Scalar, "LARGEADDRESSAWARE",    "[:NO]",                          "For images that can handle addresses > 2GiB."                 },
   { LNK_Tool_Linker, LNK_CmdSwitch_Lib,                0, LNK_CmdValueKind_Null,   "LIB",                  "",                               "Turn linker into lib.exe."                                    },
   { LNK_Tool_Linker, LNK_CmdSwitch_LibPath,            0, LNK_CmdValueKind_Scalar, "LIBPATH",              ":DIR",                           "Add DIR for the linker to search for libraries."              },
-  { LNK_Tool_Linker, LNK_CmdSwitch_Machine,            0, LNK_CmdValueKind_Scalar, "MACHINE",              ":{X64|X86}",                     "Image target platform."                                       },
+  { LNK_Tool_Linker|LNK_Tool_Lib,
+                     LNK_CmdSwitch_Machine,            0, LNK_CmdValueKind_Scalar, "MACHINE",              ":{X64|X86}",                     "Image target platform."                                       },
   { LNK_Tool_Linker, LNK_CmdSwitch_Map,                0, LNK_CmdValueKind_Scalar, "MAP",                  "[:FILENAME]",                    "Create a linker map file."                                    },
   { LNK_Tool_Linker, LNK_CmdSwitch_Manifest,           0, LNK_CmdValueKind_List,   "MANIFEST",             "[:{EMBED[,ID=#]|NO]",            "Controls whether the linker should create a side manifest."   },
   { LNK_Tool_Linker, LNK_CmdSwitch_ManifestDependency, 1, LNK_CmdValueKind_Scalar, "MANIFESTDEPENDENCY",   ":\"manifest dependency XML string\"", "Add a manifest dependency."                              },
@@ -48,12 +52,14 @@ global LNK_CmdSwitch g_switch_map[] =
   { LNK_Tool_Linker, LNK_CmdSwitch_ManifestInput,      0, LNK_CmdValueKind_Scalar, "MANIFESTINPUT",        ":FILENAME",                      "Manifest that is embedded in the image."                      },
   { LNK_Tool_Linker, LNK_CmdSwitch_ManifestUac,        0, LNK_CmdValueKind_Scalar, "MANIFESTUAC",          ":{NO|{'level'={'asInvoker'|'highestAvailable'|'requireAdministrator'} ['uiAccess'={'true'|'false'}]}}", "Controls UAC information in the manifest." },
   { LNK_Tool_Linker, LNK_CmdSwitch_Merge,              1, LNK_CmdValueKind_Scalar, "MERGE",                ":FROM=TO",                       "Merges sections."                                             },
-  { LNK_Tool_Linker, LNK_CmdSwitch_Name,               0, LNK_CmdValueKind_Scalar, "NAME",                 ":DLLNAME",                       "Set the DLL name for /LIB /DEF."                               },
+  { LNK_Tool_Linker|LNK_Tool_Lib,
+                     LNK_CmdSwitch_Name,               0, LNK_CmdValueKind_Scalar, "NAME",                 ":DLLNAME",                       "Set the DLL name for /LIB /DEF."                               },
   { LNK_Tool_Linker, LNK_CmdSwitch_Natvis,             0, LNK_CmdValueKind_Scalar, "NATVIS",               ":FILENAME",                      "NATVIS to embed in the PDB."                                  },
   { LNK_Tool_Linker, LNK_CmdSwitch_NoDefaultLib,       1, LNK_CmdValueKind_Scalar, "NODEFAULTLIB",         ":LIBNAME",                       "Ignore a /DEFAULTLIB."                                        },
   { LNK_Tool_Linker, LNK_CmdSwitch_NoDefaultLib,       0, LNK_CmdValueKind_Scalar, "NOD",                  ":LIBNAME",                       "Alias for /NODEFAULTLIB."                                     },
   { LNK_Tool_Linker, LNK_CmdSwitch_NoEntry,            0, LNK_CmdValueKind_Null,   "NOENTRY",              "",                               "Link to a DLL without an entry point."                        },
-  { LNK_Tool_Linker, LNK_CmdSwitch_NoExp,              0, LNK_CmdValueKind_Null,   "NOEXP",                "",                               "No support."                                                  },
+  { LNK_Tool_Linker|LNK_Tool_Lib,
+                     LNK_CmdSwitch_NoExp,              0, LNK_CmdValueKind_Null,   "NOEXP",                "",                               "Suppress .exp generation."                                    },
   { LNK_Tool_Linker, LNK_CmdSwitch_NoImpLib,           0, LNK_CmdValueKind_Null,   "NOIMPLIB",             "",                               "Do not create the import library."                            },
   { LNK_Tool_Linker, LNK_CmdSwitch_NxCompat,           0, LNK_CmdValueKind_Scalar, "NXCOMPAT",             "[:NO]",                          "Image is compatible with data execution prevention."          },
   { LNK_Tool_Linker, LNK_CmdSwitch_Opt,                0, LNK_CmdValueKind_List,   "OPT",                  "{REF|ICF}",                      "Optimizations."                                               },
@@ -87,15 +93,16 @@ global LNK_CmdSwitch g_switch_map[] =
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_Exe,                          0, LNK_CmdValueKind_Scalar, "RAD_EXE",                              "[:NO]",                "Set EXE bit in the image header."                                                 },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_Guid,                         0, LNK_CmdValueKind_Scalar, "RAD_GUID",                             ":{IMAGEBLAKE3|XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXXXXXX}", "The image guid that is embeded in the debug info." },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_LargePages,                   0, LNK_CmdValueKind_Scalar, "RAD_LARGE_PAGES",                      "[:NO]",                "Disabled by default on Windows."                                                  },
-  { LNK_Tool_Linker, LNK_CmdSwitch_Rad_LinkVer,                      0, LNK_CmdValueKind_Scalar, "RAD_LINK_VER",                         ":##,##",               "Linker version."                                                                  },
-  { LNK_Tool_All,    LNK_CmdSwitch_Rad_Log,                          0, LNK_CmdValueKind_Scalar, "RAD_LOG",                              ":{ALL,INPUT_OBJ,INPUT_LIB,IO,LINKS,TIMERS}", "Loggers."                                                   },
+  { LNK_Tool_Linker, LNK_CmdSwitch_Rad_LinkVer,                      0, LNK_CmdValueKind_Scalar, "RAD_LINK_VER",                         ":##.##",               "Linker version."                                                                  },
+  { LNK_Tool_All,    LNK_CmdSwitch_Rad_Log,                          0, LNK_CmdValueKind_List,   "RAD_LOG",                              ":{ALL,INPUT_OBJ,INPUT_LIB,IO,LINKS,TIMERS}", "Loggers."                                                   },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_MtPath,                       0, LNK_CmdValueKind_Scalar, "RAD_MT_PATH",                          ":EXEPATH",             "Exe path to the manifest tool (default: " LNK_MANIFEST_MERGE_TOOL_NAME ")"        },
-  { LNK_Tool_Linker, LNK_CmdSwitch_Rad_OsVer,                        0, LNK_CmdValueKind_Scalar, "RAD_OS_VER",                           ":##,##",               "OS version."                                                                      },
+  { LNK_Tool_Linker, LNK_CmdSwitch_Rad_OsVer,                        0, LNK_CmdValueKind_Scalar, "RAD_OS_VER",                           ":##.##",               "OS version."                                                                      },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_PageSize,                     0, LNK_CmdValueKind_Scalar, "RAD_PAGE_SIZE",                        ":#",                   "Must be power of two."                                                            },
-  { LNK_Tool_All,    LNK_CmdSwitch_Rad_PathStyle,                    0, LNK_CmdValueKind_Scalar, "RAD_PATH_STYLE",                       ":{WindowsAbsolute|UnixAbsolute}", "Set path style in the PDB."                                            },
+  { LNK_Tool_All,    LNK_CmdSwitch_Rad_PathStyle,                    0, LNK_CmdValueKind_Scalar, "RAD_PATH_STYLE",                       ":{WINDOWS|UNIX}",      "Set path style in the PDB."                                            },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_PdbHashTypeNameLength,        0, LNK_CmdValueKind_Scalar, "RAD_PDB_HASH_TYPE_NAME_LENGTH",        ":#",                   "Number of hash bytes to use to replace type name. Default 8 bytes (Max 16)."      },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_PdbHashTypeNameMap,           0, LNK_CmdValueKind_Scalar, "RAD_PDB_HASH_TYPE_NAME_MAP",           ":FILENAME",            "Produce map file with hash -> type name mappings."                                },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_PdbHashTypeNames,             0, LNK_CmdValueKind_Scalar, "RAD_PDB_HASH_TYPE_NAMES",              ":{NONE|LENIENT|FULL}", "Replace type names in LF_STRUCTURE and LF_CLASS with hashes."                     },
+  { LNK_Tool_Linker, LNK_CmdSwitch_Rad_PrivateSymbol,                1, LNK_CmdValueKind_List,   "RAD_PRIVATE_SYMBOL",                   ":NAME",                "Discards extern symbol from the public symbol table in debug info."               },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_RemoveSection,                0, LNK_CmdValueKind_Scalar, "RAD_REMOVE_SECTION",                   ":NAME",                "Removes a section from the image."                                                },
   { LNK_Tool_All,    LNK_CmdSwitch_Rad_SharedThreadPool,             0, LNK_CmdValueKind_Scalar, "RAD_SHARED_THREAD_POOL",               "[:STRING]",            "Default value \"" LNK_DEFAULT_THREAD_POOL_NAME "\""                               },
   { LNK_Tool_All,    LNK_CmdSwitch_Rad_SharedThreadPoolMaxWorkers,   0, LNK_CmdValueKind_Scalar, "RAD_SHARED_THREAD_POOL_MAX_WORKERS",   ":#",                   "Set maximum number of workers in a thread pool."                                  },
@@ -110,8 +117,7 @@ global LNK_CmdSwitch g_switch_map[] =
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_UnresolvedSymbolLimit,        0, LNK_CmdValueKind_Scalar, "RAD_UNRESOLVED_SYMBOL_LIMIT",          ":#",                   "Limits number of unresolved symbol errors linker reports."                        },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_UnresolvedSymbolRefLimit,     0, LNK_CmdValueKind_Scalar, "RAD_UNRESOLVED_SYMBOL_REF_LIMIT",      ":#",                   "Limit number of unresolved symbol references linker reports."                     },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_Version,                      0, LNK_CmdValueKind_Null,   "RAD_VERSION",                          "",                     "Print version and exit."                                                          },
-  { LNK_Tool_All,    LNK_CmdSwitch_Rad_Workers,                      0, LNK_CmdValueKind_Scalar, "RAD_WORKERS",                          ":#",                   "Set number of workers created in the pool. Number is capped at 1024. When /RAD_SHARED_THREAD_POOL is specified this number cant exceed /RAD_SHARED_THREAD_POOL_MAX_WORKERS." },
-  { LNK_Tool_Linker, LNK_CmdSwitch_Rad_WorkDir,                      0, LNK_CmdValueKind_Scalar, "RAD_WORK_DIR",                         ":PATH",                "Working directory used for stable debug paths."                                                 },
+  { LNK_Tool_All,    LNK_CmdSwitch_Rad_Workers,                      0, LNK_CmdValueKind_Scalar, "RAD_WORKERS",                          ":#",                   "Set number of workers created in the pool. When /RAD_SHARED_THREAD_POOL is specified this number cant exceed /RAD_SHARED_THREAD_POOL_MAX_WORKERS." },
   { LNK_Tool_Linker, LNK_CmdSwitch_LLVM_AddrSig,                     0, LNK_CmdValueKind_Scalar, "LLVM_ADDRSIG",                         "[:NO]",                "Use .llvm_addrsig to guide ICF."                                                                },
   { LNK_Tool_All,    LNK_CmdSwitch_Rad_Oodle2,                       0, LNK_CmdValueKind_Scalar, "RAD_OODLE2",                           ":FILEPATH",            "Path to Oodle2 SDK."                                                                            },
   { LNK_Tool_Linker|LNK_Tool_Compress,
@@ -409,20 +415,21 @@ lnk_cmd_switch_parse_tuple(LNK_Obj *obj, LNK_CmdSwitchType cmd_switch, String8Li
 internal B32
 lnk_try_parse_u64(String8 string, LNK_ParseU64Flags flags, U64 *value_out)
 {
-  if (try_u64_from_str8_c_rules(string, value_out)) {
-    if (flags & LNK_ParseU64Flag_CheckUnder32bit) {
-      if (*value_out > max_U32) {
-        return 0;
-      }
-    }
-    if (flags & LNK_ParseU64Flag_CheckPow2) {
-      if (!IsPow2(*value_out)) {
-        return 0;
-      }
-    }
+  B32 is_ok = 0;
+
+  if ( ! try_u64_from_str8_c_rules(string, value_out)) { goto exit; }
+
+  if (flags & LNK_ParseU64Flag_CheckUnder32bit) {
+    if (*value_out > max_U32) { goto exit; }
   }
 
-  return 1;
+  if (flags & LNK_ParseU64Flag_CheckPow2) {
+    if ( ! IsPow2(*value_out)) { goto exit; }
+  }
+
+  is_ok = 1;
+  exit:;
+  return is_ok;
 }
 internal B32
 
@@ -522,8 +529,8 @@ lnk_cmd_switch_set_flag_inv_16(LNK_Obj *obj, LNK_CmdSwitchType cmd_switch, Strin
   if (lnk_cmd_switch_parse_flag(obj, cmd_switch, value, &state)) {
     switch (state) {
     case LNK_SwitchState_Null: break;
-    case LNK_SwitchState_Yes : *flags |= bits;  break;
-    case LNK_SwitchState_No  : *flags &= ~bits; break;
+    case LNK_SwitchState_Yes : *flags &= ~bits; break;
+    case LNK_SwitchState_No  : *flags |=  bits; break;
     }
   }
 }
@@ -535,8 +542,8 @@ lnk_cmd_switch_set_flag_inv_64(LNK_Obj *obj, LNK_CmdSwitchType cmd_switch, Strin
   if (lnk_cmd_switch_parse_flag(obj, cmd_switch, value, &state)) {
     switch (state) {
     case LNK_SwitchState_Null: break;
-    case LNK_SwitchState_Yes : *flags |= bits;  break;
-    case LNK_SwitchState_No  : *flags &= ~bits; break;
+    case LNK_SwitchState_Yes : *flags &= ~bits; break;
+    case LNK_SwitchState_No  : *flags |=  bits; break;
     }
   }
 }
@@ -630,7 +637,7 @@ lnk_parse_export_directive_ex(Arena *arena, String8List directive, LNK_Obj *obj,
   String8     alias = {0};
   String8List flags = {0};
   {
-    String8List alias_name_split = str8_split_by_string_chars(scratch.arena, directive.first->string, str8_lit("="), 0);
+    String8List alias_name_split = str8_split_by_string_chars(scratch.arena, str8_list_first(&directive), str8_lit("="), 0);
     if (alias_name_split.node_count == 2) {
       alias = alias_name_split.first->string;
       name  = alias_name_split.last->string;
@@ -652,10 +659,10 @@ lnk_parse_export_directive_ex(Arena *arena, String8List directive, LNK_Obj *obj,
   }
 
   // does directive have ordinal?
-  COFF_ImportByType import_by = COFF_ImportBy_Name;
-  U16 ordinal16 = 0;
-  String8 ordinal = {0};
-  String8 noname_flag = {0};
+  COFF_ImportByType import_by   = COFF_ImportBy_Name;
+  U16               ordinal16   = 0;
+  String8           ordinal     = {0};
+  String8           noname_flag = {0};
   if (str8_match(str8_prefix(str8_list_first(&flags), 1), str8_lit("@"), 0)) {
     // parse ordinal
     ordinal = str8_skip(str8_list_pop_front(&flags)->string, 1);
@@ -736,22 +743,6 @@ lnk_parse_export_directive(Arena *arena, String8 directive, LNK_Obj *obj, PE_Exp
   return is_parsed;
 }
 
-internal String8
-lnk_text_file_string_from_data(Arena *arena, String8 data)
-{
-  String8 result = data;
-
-  if (data.size >= 2 && data.str[0] == 0xff && data.str[1] == 0xfe) {
-    // decode UTF-16LE BOM
-    result = str8_from_16(arena, str16((U16 *)(data.str + 2), (data.size - 2) / sizeof(U16)));
-  } else if (data.size >= 3 && data.str[0] == 0xef && data.str[1] == 0xbb && data.str[2] == 0xbf) {
-    // strip UTF-8 BOM
-    result = str8_skip(data, 3);
-  }
-
-  return result;
-}
-
 internal void
 lnk_push_export_to_config(LNK_Config *config, LNK_Obj *obj, PE_ExportParse export_parse)
 {
@@ -759,25 +750,38 @@ lnk_push_export_to_config(LNK_Config *config, LNK_Obj *obj, PE_ExportParse expor
   String8             export_name = pe_name_from_export_parse(&export_parse);
   PE_ExportParseNode *exp_n       = hash_map_search_string_raw(&config->export_ht, export_name);
 
+  // register new export
   if (exp_n == 0) {
-    // Keep declarations independent of extraction. The linker adds a root
-    // after export matching has selected the canonical symbol spelling.
     exp_n = pe_export_parse_list_push(config->arena, &config->export_symbol_list, export_parse);
     hash_map_push_string_raw(config->arena, &config->export_ht, export_name, exp_n);
-  } else {
-    // merge duplicate export
+  }
+  // reconcile exports
+  else {
     PE_ExportParse *extant_export = &exp_n->data;
-    B32 alias_conflict = extant_export->alias.size &&
-                         export_parse.alias.size &&
-                         !str8_match(extant_export->alias, export_parse.alias, 0);
-    B32 ordinal_conflict = extant_export->ordinal != export_parse.ordinal;
 
-    if (alias_conflict || ordinal_conflict) {
-      lnk_error_obj(LNK_Error_IllExport, obj, "ambiguous symbol export %S", export_parse.name);
-    }
+    B32 target_conflict = extant_export->is_forwarder != export_parse.is_forwarder ||
+                          (extant_export->is_forwarder == export_parse.is_forwarder && !str8_match(extant_export->name, export_parse.name, 0));
 
-    if (!alias_conflict && !ordinal_conflict && extant_export->alias.size == 0 && export_parse.alias.size != 0) {
-      extant_export->alias = export_parse.alias;
+    B32 attrib_conflict = extant_export->is_private        != export_parse.is_private ||
+                          extant_export->type              != export_parse.type ||
+                          extant_export->is_noname_present != export_parse.is_noname_present;
+
+    B32 ordinal_conflict = extant_export->is_ordinal_assigned != export_parse.is_ordinal_assigned ||
+                           extant_export->ordinal != export_parse.ordinal;
+
+    if (ordinal_conflict || attrib_conflict || target_conflict) {
+      Temp scratch = scratch_begin(0,0);
+      String8 first_origin = extant_export->obj_path;
+      if (first_origin.size == 0) {
+        first_origin = str8_lit("Command Line");
+      } else if (extant_export->lib_path.size) {
+        first_origin = push_str8f(scratch.arena, "%S(%S)", extant_export->lib_path, str8_skip_last_slash(extant_export->obj_path));
+      }
+      lnk_error_with_loc(LNK_Warning_IllExport, export_parse.obj_path, export_parse.lib_path,
+                         "conflicting declarations for export \"%S\"; keeping first declaration\n"
+                         "  first /EXPORT declared at: %S",
+                         export_name, first_origin);
+      scratch_end(scratch);
     }
   }
 }
@@ -1506,22 +1510,24 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
       }
     } else {
       U64 error_code;
-      if (lnk_cmd_switch_parse_u64(obj, cmd_switch, value, &error_code, 0)) {
-        switch (error_code) {
-        case LNK_MsWarningCode_UnsuedDelayLoadDll: {
-          lnk_ignore_error(LNK_Warning_UnusedDelayLoadDll);
-        } break;
-        case LNK_MsWarningCode_MissingExternalTypeServer: {
-          lnk_ignore_error(LNK_Warning_MissingExternalTypeServer);
-        } break;
-        case LNK_MsWarningCode_SectionFlagsConflict: {
-          lnk_ignore_error(LNK_Warning_SectionFlagsConflict);
-        } break;
-        default: {
+      if (str8_is_integer(value, 10)) {
+        if (lnk_cmd_switch_parse_u64(obj, cmd_switch, value, &error_code, 0)) {
+          switch (error_code) {
+          case LNK_MsWarningCode_UnsuedDelayLoadDll: {
+            lnk_ignore_error(LNK_Warning_UnusedDelayLoadDll);
+          } break;
+          case LNK_MsWarningCode_MissingExternalTypeServer: {
+            lnk_ignore_error(LNK_Warning_MissingExternalTypeServer);
+          } break;
+          case LNK_MsWarningCode_SectionFlagsConflict: {
+            lnk_ignore_error(LNK_Warning_SectionFlagsConflict);
+          } break;
+          default: {
 #if BUILD_DEBUG
-          lnk_not_implemented("TODO: /IGNORE:%llu", error_code);
+            lnk_not_implemented("TODO: /IGNORE:%llu", error_code);
 #endif
-        } break;
+          } break;
+          }
         }
       }
     }
@@ -1537,7 +1543,15 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
     }
   } break;
 
+  case LNK_CmdSwitch_InferAsanLibsNo: {
+    value = str8_lit("NO");
+  } // fall-through
   case LNK_CmdSwitch_InferAsanLibs: {
+    // ignore directive on command line request
+    if (obj != 0 && config->disable_asan_libs_directive) {
+      break;
+    }
+
     lnk_cmd_switch_parse_flag(obj, cmd_switch, value, &config->infer_asan_libs);
 
     // Make the command-line option /INFERASANLIBS:NO authorative for ASAN library resolution.
@@ -1545,14 +1559,8 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
     // library inference and reject directives that re-enable it. Otherwise, a stray MSVC
     // object file could force radlink to pull in duplicate ASAN libraries.
     if (obj == 0) {
-      LNK_CmdSwitch *cmd = lnk_cmd_switch_from_type(LNK_CmdSwitch_InferAsanLibs);
-      cmd->is_legal_directive = (config->infer_asan_libs == LNK_SwitchState_Yes);
+      config->disable_asan_libs_directive = config->infer_asan_libs == LNK_SwitchState_No;
     }
-  } break;
-
-  case LNK_CmdSwitch_InferAsanLibsNo: {
-    String8 infer_asan_libs_name = lnk_string_from_cmd_switch_type(LNK_CmdSwitch_InferAsanLibsNo);
-    lnk_apply_cmd_option_to_config(config, infer_asan_libs_name, str8_lit("NO"), obj);
   } break;
 
   case LNK_CmdSwitch_LargeAddressAware: {
@@ -2145,30 +2153,35 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
   } break;
 
   case LNK_CmdSwitch_Rad_Log: {
-    if (value.size > 0) {
+    for EachNode(n, String8Node, values.first) {
+      String8 log_type_str = n->string;
+
+      if (log_type_str.size == 0) {
+        lnk_error_cmd_switch_invalid_param_count(LNK_Error_Cmdl, obj, cmd_switch);
+        continue;
+      }
+
       B32 status = 1;
-      if (str8_starts_with(value, str8_lit("-"))) {
-        value = str8_skip(value, 1);
+      if (str8_starts_with(log_type_str, str8_lit("-"))) {
+        log_type_str = str8_skip(log_type_str, 1);
         status = 0;
       }
 
-      if (str8_match_lit("all", value, StringMatchFlag_CaseInsensitive)) {
-        for (U64 ilog = 0; ilog < LNK_Log_Count; ilog += 1) {
+      if (str8_matchi(str8_lit("all"), log_type_str)) {
+        for EachIndex(ilog, LNK_Log_Count) {
           lnk_set_log_status((LNK_LogType)ilog, status);
         }
-      } else if (str8_match_lit("io", value, StringMatchFlag_CaseInsensitive)) {
+      } else if (str8_matchi(str8_lit("io"), log_type_str)) {
         lnk_set_log_status(LNK_Log_IO_Read, status);
         lnk_set_log_status(LNK_Log_IO_Write, status);
       } else {
-        LNK_LogType log_type = lnk_log_type_from_string(value);
+        LNK_LogType log_type = lnk_log_type_from_string(log_type_str);
         if (log_type == LNK_Log_Null) {
-          lnk_error_cmd_switch(LNK_Error_Cmdl, obj, cmd_switch, "unknown parameter \"%S\"", value);
+          lnk_error_cmd_switch(LNK_Error_Cmdl, obj, cmd_switch, "unknown parameter \"%S\"", log_type_str);
         } else {
           lnk_set_log_status(log_type, status);
         }
       }
-    } else {
-      lnk_error_cmd_switch_invalid_param_count(LNK_Error_Cmdl, obj, cmd_switch);
     }
   } break;
 
@@ -2181,7 +2194,7 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
   } break;
 
   case LNK_CmdSwitch_Rad_PageSize: {
-    lnk_cmd_switch_parse_u64(obj, cmd_switch, value, &config->machine_page_size, 0);
+    lnk_cmd_switch_parse_u64(obj, cmd_switch, value, &config->machine_page_size, LNK_ParseU64Flag_CheckPow2);
   } break;
 
   case LNK_CmdSwitch_Rad_PathStyle: {
@@ -2210,6 +2223,14 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
         lnk_error_cmd_switch(LNK_Error_Cmdl, obj, cmd_switch, "unknown parameter: \"%S\"", mode_string);
       } else {
         config->pdb_hash_type_names = mode;
+      }
+    }
+  } break;
+
+  case LNK_CmdSwitch_Rad_PrivateSymbol: {
+    for EachNode(n, String8Node, values.first) {
+      if ( ! hash_map_search_string_u64(&config->private_symbols_ht, n->string)) {
+        hash_map_push_string_u64(config->arena, &config->private_symbols_ht, n->string, 1);
       }
     }
   } break;
@@ -2341,12 +2362,12 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
   case LNK_CmdSwitch_Rad_Workers: {
     U64 worker_count;
     if (lnk_cmd_switch_parse_u64(obj, cmd_switch, value, &worker_count, 0)) {
-      config->worker_count = worker_count;
+      if (worker_count > 0) {
+        config->worker_count = worker_count;
+      } else {
+        lnk_error_cmd_switch(LNK_Error_Cmdl, obj, cmd_switch, "worker count must be > 0");
+      }
     }
-  } break;
-
-  case LNK_CmdSwitch_Rad_WorkDir: {
-    lnk_cmd_switch_parse_string_copy(config->arena, obj, cmd_switch, value, &config->work_dir);
   } break;
 
   case LNK_CmdSwitch_Help: {
@@ -2781,90 +2802,6 @@ lnk_apply_def_file_to_config(LNK_Config *config, String8 path, LNK_Obj *obj)
 
   exit:;
   scratch_end(scratch);
-}
-
-internal String8List
-lnk_unwrap_cmd_line(Arena *arena, String8List arg_list)
-{
-  Temp scratch = scratch_begin(&arena, 1);
-
-  typedef struct LNK_RspFrame LNK_RspFrame;
-  struct LNK_RspFrame
-  {
-    LNK_RspFrame *next;
-    String8       path;
-    String8Node  *arg_cursor;
-  };
-
-  String8List   result   = {0};
-  LNK_RspFrame *frame    = &(LNK_RspFrame){ .arg_cursor = arg_list.first, .path = str8_lit("Command Line") };
-
-  while (frame) {
-    if (frame->arg_cursor == 0) {
-      frame = frame->next;
-      continue;
-    }
-
-    String8Node *curr = frame->arg_cursor;
-    frame->arg_cursor = curr->next;
-
-    if (str8_starts_with(curr->string, str8_lit("@"))) {
-      String8 file_name = str8_skip(curr->string, 1);
-
-      // error check empty rsp argument
-      if (file_name.size == 0) {
-        lnk_error(LNK_Error_Cmdl, "RSP file name must follow '@'");
-        continue;
-      }
-
-      String8 full_path = full_path_from_path(scratch.arena, file_name);
-
-      // error check for cyclic response files
-      {
-        B32 is_rsp_cyclic = 0;
-        for EachNode(parent, LNK_RspFrame, frame) {
-          if (path_match_normalized(parent->path, full_path)) {
-            is_rsp_cyclic = 1;
-            break;
-          }
-        }
-        if (is_rsp_cyclic) {
-          String8List cycle_list = {0};
-          for EachNode(parent, LNK_RspFrame, frame) {
-            str8_list_push_front(scratch.arena, &cycle_list, parent->path);
-          }
-          str8_list_push(scratch.arena, &cycle_list, full_path);
-          String8 cycle_string = str8_list_join(scratch.arena, &cycle_list, &(StringJoin){ .sep = str8_lit(" -> ") });
-          lnk_error(LNK_Error_Cmdl, "detected a cyclic RSP: %S", cycle_string);
-          continue;
-        }
-      }
-
-      // read rsp from disk
-      B8      was_rsp_read = 0;
-      String8 file_data    = lnk_read_data_from_file_path(scratch.arena, file_name, &was_rsp_read);
-      if ( ! was_rsp_read) {
-        lnk_error(LNK_Error_Cmdl, "unable to find RSP: %S", file_name);
-        continue;
-      }
-
-      // unapck rsp
-      String8     file_text = lnk_text_file_string_from_data(scratch.arena, file_data);
-      String8List file_args = lnk_arg_list_parse_windows_rules(scratch.arena, file_text);
-
-      // push new frame with unapcked rsp
-      LNK_RspFrame *new_frame = push_array(scratch.arena, LNK_RspFrame, 1);
-      new_frame->path       = full_path;
-      new_frame->arg_cursor = file_args.first;
-      SLLStackPush(frame, new_frame);
-    } else {
-      // append normal argument
-      str8_list_push(arena, &result, push_str8_copy(arena, curr->string));
-    }
-  }
-
-  scratch_end(scratch);
-  return result;
 }
 
 internal LNK_CmdLine
@@ -3310,7 +3247,7 @@ lnk_config_apply_cmd_line(LNK_Config *config, String8 exe_name, LNK_CmdLine inpu
 
   lnk_log(LNK_Log_Debug, "--------------------------------------------------------------------------------");
   lnk_log(LNK_Log_Debug, "Command Line: %S", config->raw_cmd_line);
-  lnk_log(LNK_Log_Debug, "Work Dir: %S", config->work_dir);
+  lnk_log(LNK_Log_Debug, "Work Dir: %S", g_io_work_dir);
   lnk_log(LNK_Log_Debug, "--------------------------------------------------------------------------------");
 
   scratch_end(scratch);
@@ -3353,16 +3290,17 @@ lnk_config_init(String8 exe_name, U64 argc, char **argv)
   tmMessage(0, TMMF_ICON_NOTE, "Command Line: %.*s", str8_varg(cmd_line_string));
 #endif
 
+  Arena *arena  = arena_alloc();
+
   // unwrap and retain the user command line; each program supplies its defaults
   String8List cmd_unwrap = lnk_unwrap_cmd_line(scratch.arena, user_args);
+  LNK_CmdLine cmd_line   = lnk_cmd_line_parse_windows_rules(arena, cmd_unwrap);
 
-  Arena      *arena  = arena_alloc();
   LNK_Config *config = push_array(arena, LNK_Config, 1);
   config->arena        = arena;
   config->raw_cmd_line = str8_copy(arena, cmd_line_string);
-  config->work_dir     = get_current_path(arena);
+  config->cmd_line     = cmd_line;
 
-  LNK_CmdLine cmd_line = lnk_cmd_line_parse_windows_rules(arena, cmd_unwrap);
   lnk_config_apply_cmd_line(config, exe_name, cmd_line);
 
   scratch_end(scratch);

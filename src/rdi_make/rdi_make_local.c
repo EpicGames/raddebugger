@@ -2,6 +2,9 @@
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 
 #include "lib_rdi_make/rdi_make.c"
+#if RDI_USE_ZSTD
+# include "third_party/zstd/zstd.h"
+#endif
 
 internal RDIM_DataModel
 rdim_data_model_from_os_arch(OperatingSystem os, RDI_Arch arch)
@@ -142,7 +145,7 @@ rdim_loose_from_rdi(Arena *arena, RDIM_SubsetFlags subset_flags, RDI_Parsed *rdi
         }
         
         // rjf: fill basics
-        dst->path          = str8_from_rdi_path_node_idx(arena, rdi, PathStyle_Relative, src->file_path_node_idx);
+        dst->path          = str8_from_rdi_path_node_idx(arena, rdi, src->file_path_node_idx);
         dst->checksum_kind = src->checksum_kind;
         dst->checksum      = checksum;
         src_file_from_idx_table[idx] = dst;
@@ -194,10 +197,10 @@ rdim_loose_from_rdi(Arena *arena, RDIM_SubsetFlags subset_flags, RDI_Parsed *rdi
       RDIM_Unit *dst = rdim_unit_chunk_list_push(arena, &lane_units[lane_idx()], 64);
       dst->unit_name     = str8_from_rdi_string_idx(rdi, src->unit_name_string_idx);
       dst->compiler_name = str8_from_rdi_string_idx(rdi, src->compiler_name_string_idx);
-      dst->source_file   = str8_from_rdi_path_node_idx(arena, rdi, PathStyle_Relative, src->source_file_path_node);
-      dst->object_file   = str8_from_rdi_path_node_idx(arena, rdi, PathStyle_Relative, src->object_file_path_node);
-      dst->archive_file  = str8_from_rdi_path_node_idx(arena, rdi, PathStyle_Relative, src->archive_file_path_node);
-      dst->build_path    = str8_from_rdi_path_node_idx(arena, rdi, PathStyle_Relative, src->build_path_node);
+      dst->source_file   = str8_from_rdi_path_node_idx(arena, rdi, src->source_file_path_node);
+      dst->object_file   = str8_from_rdi_path_node_idx(arena, rdi, src->object_file_path_node);
+      dst->archive_file  = str8_from_rdi_path_node_idx(arena, rdi, src->archive_file_path_node);
+      dst->build_path    = str8_from_rdi_path_node_idx(arena, rdi, src->build_path_node);
       dst->language      = src->language;
       dst->voff_ranges   = unit_ranges[unit_idx];
       
@@ -280,6 +283,8 @@ internal RDIM_BakeResults
 rdim_bake(Arena *arena, RDIM_BakeParams *params)
 {
   Temp scratch = scratch_begin(&arena, 1);
+  
+  B32 make_source_line_maps = !!(params->subset_flags & RDIM_SubsetFlag_SourceLineMaps);
   
   //////////////////////////////////////////////////////////////
   //- rjf: @rdim_bake_stage form joined symbol lists, from all units
@@ -959,8 +964,6 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
   };
   U64 line_tables_count = 0;
   RDIM_LineTable **src_line_tables = 0;
-  RDIM_UnsortedJoinedLineTable *unsorted_joined_line_tables = 0;
-  RDIM_SortKey **sorted_line_table_keys = 0;
   BakedLineTables *baked_line_tables = 0;
   ProfScope("gather all unsorted, joined, line table info; & sort")
   {
@@ -972,6 +975,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       {
         line_tables_count = params->line_tables.total_count;
         src_line_tables = push_array(scratch.arena, RDIM_LineTable *, line_tables_count);
+        U64 nonempty_line_tables_count = 0;
         ProfScope("flatten chunk list")
         {
           U64 joined_idx = 0;
@@ -980,13 +984,14 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
             for EachIndex(idx, n->count)
             {
               src_line_tables[joined_idx] = &n->v[idx];
+              nonempty_line_tables_count += (n->v[idx].line_count + n->v[idx].seq_count != 0);
               joined_idx += 1;
             }
           }
         }
         baked_line_tables = push_array(scratch.arena, BakedLineTables, 1);
         baked_line_tables->line_tables_count       = params->line_tables.total_count + 1;
-        baked_line_tables->line_table_voffs_count  = params->line_tables.total_line_count + 2*params->line_tables.total_seq_count;
+        baked_line_tables->line_table_voffs_count  = params->line_tables.total_line_count + params->line_tables.total_seq_count + nonempty_line_tables_count;
         baked_line_tables->line_table_lines_count  = params->line_tables.total_line_count + params->line_tables.total_seq_count;
         baked_line_tables->line_table_columns_count= 1;
       }
@@ -997,14 +1002,6 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       // rjf: allocate outputs
       ProfScope("allocate outputs")
       {
-        if(lane_idx() == lane_from_task_idx(0))
-        {
-          unsorted_joined_line_tables = push_array(scratch.arena, RDIM_UnsortedJoinedLineTable, line_tables_count);
-        }
-        if(lane_idx() == lane_from_task_idx(1))
-        {
-          sorted_line_table_keys = push_array(scratch.arena, RDIM_SortKey *, line_tables_count);
-        }
         if(lane_idx() == lane_from_task_idx(2))
         {
           baked_line_tables->line_tables = push_array(arena, RDI_LineTable, baked_line_tables->line_tables_count);
@@ -1018,12 +1015,13 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
               U64 final_idx = idx+1; // NOTE(rjf): +1, to reserve [0] for nil
               RDIM_LineTable *src = src_line_tables[idx];
               RDI_LineTable *dst = &baked_line_tables->line_tables[final_idx];
+              U64 lines_count = src->line_count + src->seq_count;
               dst->voffs_base_idx = voffs_base_idx; // TODO(rjf): @u64_to_u32
               dst->lines_base_idx = lines_base_idx; // TODO(rjf): @u64_to_u32
               dst->cols_base_idx  = cols_base_idx; // TODO(rjf): @u64_to_u32
-              dst->lines_count    = src->line_count + src->seq_count; // TODO(rjf): @u64_to_u32
-              voffs_base_idx += src->line_count + 2*src->seq_count;
-              lines_base_idx += src->line_count + 1*src->seq_count;
+              dst->lines_count    = lines_count; // TODO(rjf): @u64_to_u32
+              voffs_base_idx += lines_count + (lines_count != 0);
+              lines_base_idx += lines_count;
             }
           }
         }
@@ -1041,8 +1039,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
         }
       }
     }
-    lane_sync_u64(&unsorted_joined_line_tables, lane_from_task_idx(0));
-    lane_sync_u64(&sorted_line_table_keys, lane_from_task_idx(1));
+    lane_sync();
     
     //- rjf: wide bake
     ProfScope("wide bake") 
@@ -1050,7 +1047,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       U64 line_table_block_take_counter_ = 0;
       U64 *line_table_block_take_counter = &line_table_block_take_counter_;
       lane_sync_u64(&line_table_block_take_counter, 0);
-      U64 line_table_block_size = 4096;
+      U64 line_table_block_size = 1;
       U64 line_table_block_count = (line_tables_count + line_table_block_size - 1) / line_table_block_size;
       for(;;)
       {
@@ -1064,15 +1061,18 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
         line_table_range.max = Min(line_tables_count, line_table_range.max);
         for EachInRange(line_table_idx, line_table_range)
         {
+          Temp line_temp = scratch_begin(&scratch.arena, 1);
+
           RDIM_LineTable *src = src_line_tables[line_table_idx];
-          RDIM_UnsortedJoinedLineTable *dst = &unsorted_joined_line_tables[line_table_idx];
+          RDIM_UnsortedJoinedLineTable unsorted = {0};
+          RDIM_UnsortedJoinedLineTable *dst = &unsorted;
           
           //- rjf: gather
           dst->line_count = src->line_count;
           dst->seq_count = src->seq_count;
           dst->key_count = dst->line_count + dst->seq_count;
-          dst->line_keys = rdim_push_array_no_zero(arena, RDIM_SortKey, dst->key_count);
-          dst->line_recs = rdim_push_array_no_zero(arena, RDIM_LineRec, dst->line_count);
+          dst->line_keys = rdim_push_array_no_zero(line_temp.arena, RDIM_SortKey, dst->key_count);
+          dst->line_recs = rdim_push_array_no_zero(line_temp.arena, RDIM_LineRec, dst->line_count);
           {
             RDIM_SortKey *key_ptr = dst->line_keys;
             RDIM_LineRec *rec_ptr = dst->line_recs;
@@ -1100,13 +1100,10 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
           }
           
           //- rjf: sort
-          sorted_line_table_keys[line_table_idx] = rdim_sort_key_array(arena,
-                                                                       unsorted_joined_line_tables[line_table_idx].line_keys,
-                                                                       unsorted_joined_line_tables[line_table_idx].key_count);
+          RDIM_SortKey *sorted_line_keys = rdim_sort_key_array(line_temp.arena, dst->line_keys, dst->key_count);
           
           //- rjf: fill
-          RDIM_SortKey *sorted_line_keys = sorted_line_table_keys[line_table_idx];
-          U64 sorted_line_keys_count = unsorted_joined_line_tables[line_table_idx].key_count;
+          U64 sorted_line_keys_count = dst->key_count;
           RDI_LineTable *dst_line_table = &baked_line_tables->line_tables[line_table_idx+1];
           U64 *arranged_voffs           = baked_line_tables->line_table_voffs   + dst_line_table->voffs_base_idx;
           RDI_Line *arranged_lines      = baked_line_tables->line_table_lines   + dst_line_table->lines_base_idx;
@@ -1133,6 +1130,8 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
               }
             }
           }
+          
+          scratch_end(line_temp);
         }
       }
       lane_sync();
@@ -2174,7 +2173,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
   //- rjf: @rdim_bake_stage gather line-bucketed src line map data
   //
   RDIM_BakeSrcLineMap *bake_src_line_maps = 0;
-  ProfScope("gather line-bucketed src line map data")
+  if(make_source_line_maps) ProfScope("gather line-bucketed src line map data")
   {
     if(lane_idx() == 0)
     {
@@ -2243,7 +2242,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
   //- rjf: @rdim_bake_stage sort line-bucketed src line map data
   //
   RDIM_SortKey **bake_src_line_map_keys = 0;
-  ProfScope("sort line-bucketed src line map data")
+  if(make_source_line_maps) ProfScope("sort line-bucketed src line map data")
   {
     U64 map_count = params->src_files.total_count;
     if(lane_idx() == 0)
@@ -2336,10 +2335,13 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
         U64 slot_idx = lane_idx()*params->src_files.chunk_count + chunk_idx;
         for EachInRange(idx, range)
         {
-          RDIM_BakeSrcLineMap *map = &bake_src_line_maps[n->base_idx + idx];
-          src_map_layout->lane_chunk_src_file_num_counts[slot_idx] += map->line_count;
-          src_map_layout->lane_chunk_src_file_voff_counts[slot_idx] += map->voff_range_count;
-          src_map_layout->lane_chunk_src_file_map_counts[slot_idx] += !!map->line_count;
+          if(make_source_line_maps)
+          {
+            RDIM_BakeSrcLineMap *map = &bake_src_line_maps[n->base_idx + idx];
+            src_map_layout->lane_chunk_src_file_num_counts[slot_idx]  += map->line_count;
+            src_map_layout->lane_chunk_src_file_voff_counts[slot_idx] += map->voff_range_count;
+            src_map_layout->lane_chunk_src_file_map_counts[slot_idx]  += !!map->line_count;
+          }
           RDI_ChecksumKind k = n->v[idx].checksum_kind;
           String8 val = n->v[idx].checksum;
           if(RDI_ChecksumKind_NULL < k && k < RDI_ChecksumKind_COUNT && val.size != 0)
@@ -2415,14 +2417,17 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       baked_src_files = push_array(scratch.arena, BakedSrcFiles, 1);
       baked_src_files->source_files_count = params->src_files.total_count+1;
       baked_src_files->source_files = push_array(arena, RDI_SourceFile, baked_src_files->source_files_count);
-      baked_src_files->source_line_maps_count = params->src_files.source_line_map_count+1;
-      baked_src_files->source_line_maps = push_array(arena, RDI_SourceLineMap, baked_src_files->source_line_maps_count);
-      baked_src_files->source_line_map_nums_count = src_map_layout->total_src_map_line_count;
-      baked_src_files->source_line_map_nums = push_array(arena, RDI_U32, baked_src_files->source_line_map_nums_count);
-      baked_src_files->source_line_map_rngs_count = src_map_layout->total_src_map_line_count + baked_src_files->source_line_maps_count;
-      baked_src_files->source_line_map_rngs = push_array(arena, RDI_U32, baked_src_files->source_line_map_rngs_count);
-      baked_src_files->source_line_map_voffs_count = src_map_layout->total_src_map_voff_count;
-      baked_src_files->source_line_map_voffs = push_array(arena, RDI_U64, baked_src_files->source_line_map_voffs_count);
+      if(make_source_line_maps)
+      {
+        baked_src_files->source_line_maps_count      = params->src_files.source_line_map_count+1;
+        baked_src_files->source_line_maps            = push_array(arena, RDI_SourceLineMap, baked_src_files->source_line_maps_count);
+        baked_src_files->source_line_map_nums_count  = src_map_layout->total_src_map_line_count;
+        baked_src_files->source_line_map_nums        = push_array(arena, RDI_U32, baked_src_files->source_line_map_nums_count);
+        baked_src_files->source_line_map_rngs_count  = src_map_layout->total_src_map_line_count + baked_src_files->source_line_maps_count;
+        baked_src_files->source_line_map_rngs        = push_array(arena, RDI_U32, baked_src_files->source_line_map_rngs_count);
+        baked_src_files->source_line_map_voffs_count = src_map_layout->total_src_map_voff_count;
+        baked_src_files->source_line_map_voffs       = push_array(arena, RDI_U64, baked_src_files->source_line_map_voffs_count);
+      }
     }
     lane_sync_u64(&baked_src_files, 0);
     
@@ -2443,14 +2448,8 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       }
       for EachInRange(idx, range)
       {
-        RDIM_BakeSrcLineMap *map = &bake_src_line_maps[n->base_idx + idx];
-        RDIM_SortKey *sorted_map_keys = bake_src_line_map_keys[n->base_idx + idx];
         RDIM_SrcFile *src = &n->v[idx];
         RDI_SourceFile *dst = &baked_src_files->source_files[n->base_idx + idx + 1];
-        RDI_SourceLineMap *dst_map = &baked_src_files->source_line_maps[dst_map_off];
-        RDI_U32 *dst_nums  = &baked_src_files->source_line_map_nums[dst_num_off];
-        RDI_U32 *dst_rngs  = &baked_src_files->source_line_map_rngs[dst_rng_off];
-        RDI_U64 *dst_voffs = &baked_src_files->source_line_map_voffs[dst_voff_off];
         
         //- rjf: fill file info
         Temp scratch2 = scratch_begin(&scratch.arena, 1);
@@ -2458,7 +2457,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
         B32 has_checksum = (RDI_ChecksumKind_NULL < src->checksum_kind && src->checksum_kind < RDI_ChecksumKind_COUNT && src->checksum.size != 0);
         dst->file_path_node_idx = rdim_bake_path_node_idx_from_string(path_tree, src->path);
         dst->normal_full_path_string_idx = rdim_bake_idx_from_string(bake_strings, normalized_path);
-        dst->source_line_map_idx = src->total_line_count ? dst_map_off : 0;
+        dst->source_line_map_idx = make_source_line_maps && src->total_line_count ? dst_map_off : 0;
         dst->checksum_kind = src->checksum_kind;
         dst->checksum_idx  = has_checksum ? dst_checksums_off[dst->checksum_kind] : 0;
         scratch_end(scratch2);
@@ -2470,19 +2469,22 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
         }
         
         //- rjf: fill map info
-        if(src->total_line_count != 0)
+        if(make_source_line_maps && src->total_line_count != 0)
         {
+          RDIM_BakeSrcLineMap *map = &bake_src_line_maps[n->base_idx + idx];
+          RDIM_SortKey *sorted_map_keys = bake_src_line_map_keys[n->base_idx + idx];
+          RDI_SourceLineMap *dst_map = &baked_src_files->source_line_maps[dst_map_off];
+          RDI_U32 *dst_nums  = &baked_src_files->source_line_map_nums[dst_num_off];
+          RDI_U32 *dst_rngs  = &baked_src_files->source_line_map_rngs[dst_rng_off];
+          RDI_U64 *dst_voffs = &baked_src_files->source_line_map_voffs[dst_voff_off];
           dst_map->line_count = (RDI_U32)map->line_count; // TODO(rjf): @u64_to_u32
           dst_map->voff_count = (RDI_U32)map->voff_range_count; // TODO(rjf): @u64_to_u32
           dst_map->line_map_nums_base_idx = (RDI_U32)dst_num_off; // TODO(rjf): @u64_to_u32
           dst_map->line_map_range_base_idx = (RDI_U32)dst_rng_off; // TODO(rjf): @u64_to_u32
           dst_map->line_map_voff_base_idx = (RDI_U32)dst_voff_off; // TODO(rjf): @u64_to_u32
           dst_map_off += 1;
-        }
-        
-        //- rjf: fill nums/ranges/voffs info
-        if(src->total_line_count != 0)
-        {
+
+          //- rjf: fill nums/ranges/voffs info
           U64 *dst_voff_ptr = dst_voffs;
           for EachIndex(line_num_idx, map->line_count)
           {
@@ -3636,37 +3638,117 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
 }
 
 internal RDIM_SerializedSectionBundle
-rdim_compress(Arena *arena, RDIM_SerializedSectionBundle *in)
+rdim_compress(Arena *arena, RDIM_SerializedSectionBundle *in, RDI_SectionEncoding encoding, S32 compression_level)
 {
   Temp scratch = scratch_begin(&arena, 1);
-  RDIM_SerializedSectionBundle out_ = {0};
-  RDIM_SerializedSectionBundle *out = &out_;
+
+  RDIM_SerializedSectionBundle  out_ = {0};
+  RDIM_SerializedSectionBundle *out  = &out_;
   lane_sync_u64(&out, 0);
   
-  //- rjf: set up compression context
-  rr_lzb_simple_context ctx = {0};
-  ctx.m_tableSizeBits = 14;
-  ctx.m_hashTable = push_array(scratch.arena, U16, 1<<ctx.m_tableSizeBits);
-  
-  //- rjf: compress, or just copy, all sections
+#if RDI_USE_ZSTD
+  ZSTD_CCtx             *zstd_ctx = 0;
+#endif
+  rr_lzb_simple_context  lzb_ctx  = { .m_tableSizeBits = 14 };
+
   Rng1U64 range = lane_range(RDI_SectionKind_COUNT);
-  for EachInRange(idx, range)
-  {
+  for EachInRange(idx, range) {
     RDI_SectionKind k = (RDI_SectionKind)idx;
+
     RDIM_SerializedSection *src = &in->sections[k];
     RDIM_SerializedSection *dst = &out->sections[k];
     MemoryCopyStruct(dst, src);
-    if(src->encoded_size != 0)
-    {
-      MemoryZero(ctx.m_hashTable, sizeof(U16)*(1<<ctx.m_tableSizeBits));
-      dst->data = push_array_no_zero(arena, U8, src->encoded_size);
-      dst->encoded_size = rr_lzb_simple_encode_veryfast(&ctx, src->data, src->encoded_size, dst->data);
-      dst->unpacked_size = src->encoded_size;
-      dst->encoding = RDI_SectionEncoding_LZB;
+
+    if (src->unpacked_size == 0 || src->encoded_size > (U64)(size_t)-1) {
+      continue;
+    }
+
+    U32 address_stride = rdi_address_stride_from_section_kind(k);
+    if (address_stride != 0 && src->encoded_size % address_stride != 0) {
+      continue;
+    }
+
+    // establish capacity for the encode buffer
+    size_t encode_capcity = 0;
+    switch (encoding) {
+    case RDI_SectionEncoding_Unpacked: break;
+    case RDI_SectionEncoding_LZB: {
+      if (src->encoded_size > (U64)max_S64) { break; }
+      if (lzb_ctx.m_hashTable == 0) {
+        lzb_ctx.m_hashTable = push_array_no_zero(scratch.arena, U16, 1 << lzb_ctx.m_tableSizeBits);
+      }
+      encode_capcity = (size_t)src->encoded_size;
+    } break;
+    case RDI_SectionEncoding_Zstd: {
+#if RDI_USE_ZSTD
+      if (zstd_ctx == 0) {
+        zstd_ctx = ZSTD_createCCtx();
+      }
+      if (zstd_ctx != 0) {
+        encode_capcity = ZSTD_compressBound((size_t)src->encoded_size);
+      }
+      if (ZSTD_isError(encode_capcity)) {
+        encode_capcity = 0;
+      }
+#endif
+    } break;
+    default: InvalidPath;
+    }
+
+    if (encode_capcity > 0) {
+      Temp section_temp = temp_begin(scratch.arena);
+
+      void *compression_data = src->data;
+      if (address_stride) {
+        compression_data = push_array_no_zero(scratch.arena, U8, src->encoded_size);
+        MemoryCopy(compression_data, src->data, src->encoded_size);
+        rdi_address_delta(compression_data, src->encoded_size, address_stride, 0);
+        rdi_byte_shuffle_8(compression_data, src->encoded_size, 0);
+      }
+
+      // compress section bytes
+      U8 *encoded_data = push_array_no_zero(arena, U8, encode_capcity);
+      U64 encoded_size  = 0;
+      switch (encoding) {
+      case RDI_SectionEncoding_Unpacked: break;
+      case RDI_SectionEncoding_LZB: {
+        encoded_size = (U64)rr_lzb_simple_encode_veryfast(&lzb_ctx, compression_data, (SINTa)src->encoded_size, encoded_data);
+        if (encoded_size >= src->encoded_size) {
+          encoded_size = 0;
+        }
+      } break;
+      case RDI_SectionEncoding_Zstd: {
+#if RDI_USE_ZSTD
+        encoded_size = (U64)ZSTD_compressCCtx(zstd_ctx, encoded_data, encode_capcity, compression_data, (size_t)src->encoded_size, compression_level);
+        if (ZSTD_isError(encoded_size) || encoded_size >= src->encoded_size) {
+          encoded_size = 0;
+        }
+#endif
+      } break;
+      default: InvalidPath;
+      }
+
+      if (encoded_size) {
+        // fill out section
+        dst->data          = encoded_data;
+        dst->encoded_size  = encoded_size;
+        dst->unpacked_size = src->unpacked_size;
+        dst->encoding      = encoding;
+      }
+
+      // release the unused bytes
+      arena_pop(arena, encode_capcity - encoded_size);
+      temp_end(section_temp);
     }
   }
   lane_sync();
-  
+
+#if RDI_USE_ZSTD
+  if (zstd_ctx) {
+    ZSTD_freeCCtx(zstd_ctx);
+  }
+#endif
+
   scratch_end(scratch);
   return *out;
 }

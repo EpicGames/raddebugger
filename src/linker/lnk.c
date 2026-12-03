@@ -15,7 +15,10 @@
 // --- Code Base ---------------------------------------------------------------
 
 #include "base/base_inc.h"
+#include "base_ext/base_inc.h"
 #include "hash_table.h"
+#include "thread_pool/thread_pool.h"
+#include "base_ext/base_radix_sort.h"
 #include "compression/compression_inc.h"
 #include "coff/coff.h"
 #include "coff/coff_parse.h"
@@ -28,16 +31,24 @@
 #include "pe/pe_make_debug_dir.h"
 #include "codeview/codeview.h"
 #include "codeview/codeview_parse.h"
+#include "codeview/codeview_write.h"
+#include "codeview/codeview_merge.h"
 #include "msf/msf.h"
 #include "msf/msf_parse.h"
+#include "msf/msf_write.h"
 #include "pdb/pdb.h"
+#include "pdb/pdb_parse.h"
+#include "pdb/pdb_write.h"
 #include "msvc_crt/msvc_crt.h"
 #include "llvm/llvm.h"
 #include "dwarf/dwarf.h"
 #include "dwarf/x64/dwarf_x64.h"
 
 #include "base/base_inc.c"
+#include "base_ext/base_inc.c"
 #include "hash_table.c"
+#include "thread_pool/thread_pool.c"
+#include "base_ext/base_radix_sort.c"
 #include "compression/compression_inc.c"
 #include "coff/coff.c"
 #include "coff/coff_parse.c"
@@ -49,9 +60,14 @@
 #include "pe/pe_make_debug_dir.c"
 #include "codeview/codeview.c"
 #include "codeview/codeview_parse.c"
+#include "codeview/codeview_write.c"
+#include "codeview/codeview_merge.c"
 #include "msf/msf.c"
 #include "msf/msf_parse.c"
+#include "msf/msf_write.c"
 #include "pdb/pdb.c"
+#include "pdb/pdb_parse.c"
+#include "pdb/pdb_write.c"
 #include "msvc_crt/msvc_crt.c"
 #include "llvm/llvm.c"
 #include "dwarf/x64/dwarf_x64.c"
@@ -61,33 +77,8 @@
 #include "base_ext/base_blake3.h"
 #include "base_ext/base_blake3.c"
 
-// --- Code Base Extensions ----------------------------------------------------
-
-#include "base_ext/base_inc.h"
-#include "thread_pool/thread_pool.h"
-#include "base_ext/base_radix_sort.h"
-#include "codeview_ext/codeview.h"
-#include "pdb_ext/msf_builder.h"
-
-#include "base_ext/base_inc.c"
-#include "thread_pool/thread_pool.c"
-#include "base_ext/base_radix_sort.c"
-#include "codeview_ext/codeview.c"
-
-// --- PDB Extensions- ---------------------------------------------------------
-
-#include "pdb_ext/pdb.h"
-#include "pdb_ext/pdb_helpers.h"
-#include "pdb_ext/pdb_builder.h"
-
-#include "pdb_ext/msf_builder.c"
-#include "pdb_ext/pdb.c"
-#include "pdb_ext/pdb_helpers.c"
-#include "pdb_ext/pdb_builder.c"
-
 // --- RDI ---------------------------------------------------------------------
 
-#include "pdb/pdb_parse.h"
 #include "rdi/rdi_local.h"
 #include "rdi_make/rdi_make_local.h"
 #include "rdi_from_coff/rdi_from_coff.h"
@@ -95,7 +86,6 @@
 #include "rdi_from_pdb/rdi_from_pdb.h"
 #include "arch/arch_inc.h"
 
-#include "pdb/pdb_parse.c"
 #include "rdi/rdi_local.c"
 #include "rdi_make/rdi_make_local.c"
 #include "rdi_from_coff/rdi_from_coff.c"
@@ -1624,6 +1614,7 @@ lnk_load_inputs(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer
     case COFF_DataType_BigObj:
     case COFF_DataType_Obj: {
       LNK_ObjImportMetadata *info = input->obj->data.coff.import_metadata;
+
       if (info) {
         metadata[i] = info->definition;
       }
@@ -1631,6 +1622,9 @@ lnk_load_inputs(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer
       if (!forced[i] || !metadata[i].size) {
         lnk_require_import_metadata(link, &input->obj->data);
       }
+
+      // aggregate image feature flags
+      link->image_feat_flags |= lnk_obj_get_features(&input->obj->data);
     } break;
 
     default: InvalidPath;
@@ -1826,6 +1820,19 @@ lnk_load_inputs(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer
   // load new libs
   lnk_load_libs(tp, arena, config, inputer, &link->libs);
 
+  if ((link->image_feat_flags & MSCRT_FeatFlag_GUARD_STACK) && (link->was_load_config_queued == 0)) {
+    // /GS marks compiler capability even when no function needs the CRT.
+    String8 load_config_name = str8_lit(MSCRT_LOAD_CONFIG_SYMBOL_NAME);
+    B32     has_load_config  = lnk_symbol_table_search(symtab, load_config_name) != 0;
+    for (LNK_LibNode *node = link->libs.first; node && !has_load_config; node = node->next) {
+      has_load_config = lnk_search_lib(&node->data, load_config_name, 0);
+    }
+    if (has_load_config) {
+      lnk_include_symbol(config, load_config_name, 0);
+      link->was_load_config_queued = 1;
+    }
+  }
+
   // resolve entry point and subsystem
   if (link->try_to_resolve_entry_point) {
     B32 is_entry_point_name_inferred = config->entry_point_name.size == 0;
@@ -2005,8 +2012,8 @@ THREAD_POOL_TASK_FUNC(lnk_search_lib_task)
         LNK_Symbol          *symbol      = c->v[i].value;
         LNK_SymbolSearchType search_type = lnk_search_type_from_symbol(symbol);
         if (search_type == LNK_SymbolSearch_WeakAntiDependency) {
-          LNK_ObjSymbolRef symbol_ref = lnk_ref_from_symbol(symbol);
-          LNK_ObjSymbolRef dep_symbol = {0};
+          LNK_SymbolHandle symbol_ref = lnk_ref_from_symbol(symbol);
+          LNK_SymbolHandle dep_symbol = {0};
           if (lnk_resolve_weak_symbol(symtab, symbol_ref, &dep_symbol)) {
             COFF_ParsedSymbol          dep_parsed = lnk_parsed_symbol_from_coff_symbol_idx_no_name(dep_symbol.obj, dep_symbol.symbol_idx);
             COFF_SymbolValueInterpType dep_interp = coff_interp_from_parsed_symbol(dep_parsed);
@@ -2106,11 +2113,7 @@ lnk_match_linker_exports(LNK_Config *config, LNK_SymbolTable *symtab, LNK_Link *
 
     case LNK_ExportMatch_Definition:
     case LNK_ExportMatch_ArchiveMember: {
-      lnk_export_apply_match(config->arena, &exp->data, match);
-
-      // include is idempotent; archive matches become ordinary canonical-name
-      // requests, and are extracted by the existing lazy library search
-      lnk_include_symbol(config, exp->data.name, 0);
+      lnk_include_symbol(config, match.canonical_name, 0);
     } break;
 
     case LNK_ExportMatch_Ambiguous: {
@@ -2295,7 +2298,7 @@ lnk_link_inputs(TP_Context      *tp,
             String8            member_name   = coff_decode_member_name(lib->long_names, member_info.header.name);
 
             U64                refs_count = 0;
-            LNK_ObjSymbolRef **refs       = lnk_ref_from_symbol_many(temp.arena, link_symbol, &refs_count);
+            LNK_SymbolHandle **refs       = lnk_ref_from_symbol_many(temp.arena, link_symbol, &refs_count);
             lnk_log(LNK_Log_Links, "\tFound %S in %S", link_symbol->name, str8_skip_last_slash(member_name));
             for EachIndex(i, refs_count) {
               lnk_log(LNK_Log_Links, "\t\tReferenced in %S", lnk_loc_from_obj(temp.arena, refs[i]->obj));
@@ -2363,42 +2366,54 @@ lnk_link_inputs(TP_Context      *tp,
 }
 
 internal PE_ExportParseList
-lnk_resolved_exports_from_config(LNK_Config *config, LNK_SymbolTable *symtab, LNK_ExportTable *exports)
+lnk_resolved_exports_from_config(Arena *arena, LNK_Config *config, LNK_SymbolTable *symtab, LNK_ExportTable *exports)
 {
-  PE_ExportParseList resolved_exports       = {0};
-  B32                has_unresolved_exports = 0;
-  for (PE_ExportParseNode *exp_n = config->export_symbol_list.first, *exp_n_next; exp_n != 0; exp_n = exp_n_next) {
-    exp_n_next = exp_n->next;
+  PE_ExportParseList result = {0};
 
-    PE_ExportParse *exp = &exp_n->data;
+  for EachNode(exp_n, PE_ExportParseNode, config->export_symbol_list.first) {
+    PE_ExportParse exp = exp_n->data;
 
-    if (exp->name.size && str8_match(exp->name, config->entry_point_name, 0)) {
-      lnk_error_with_loc(LNK_Warning_TryingToExportEntryPoint, exp->obj_path, exp->lib_path, "exported entry point \"%S\"", exp->name);
+    // guard against entry point export
+    if (exp.name.size && str8_match(exp.name, config->entry_point_name, 0)) {
+      Temp scratch = scratch_begin(&arena, 1);
+      lnk_error_with_loc(LNK_Warning_TryingToExportEntryPoint, exp.obj_path, exp.lib_path, "exported entry point \"%S\"", pe_string_from_export_parse(scratch.arena, exp));
+      scratch_end(scratch);
     }
-    if (exp->alias.size && str8_match(exp->alias, config->entry_point_name, 0)) {
-      lnk_error_with_loc(LNK_Warning_TryingToExportEntryPoint, exp->obj_path, exp->lib_path, "alias exports entry point \"%S=%S\"", exp->name, exp->alias);
+    if (exp.alias.size && str8_match(exp.alias, config->entry_point_name, 0)) {
+      Temp scratch = scratch_begin(&arena, 1);
+      lnk_error_with_loc(LNK_Warning_TryingToExportEntryPoint, exp.obj_path, exp.lib_path, "alias exports entry point \"%S\"", pe_string_from_export_parse(scratch.arena, exp));
+      scratch_end(scratch);
       continue;
     }
 
-    if (!exp->is_forwarder) {
-      // filter out unresolved exports
-      LNK_ExportMatch match = lnk_export_table_match(exports, symtab, config->machine, exp->name, 0);
+    if ( ! exp.is_forwarder) {
+      LNK_ExportMatch match = lnk_export_table_match(exports, symtab, config->machine, exp.name, 0);
 
+      // filter out unresolved exports
       if (match.kind != LNK_ExportMatch_Definition) {
-        lnk_error_with_loc(LNK_Error_UnresolvedSymbol, exp->obj_path, exp->lib_path, "unresolved export symbol %S", exp->name);
-        has_unresolved_exports = 1;
+        Temp scratch = scratch_begin(&arena, 1);
+        lnk_error_with_loc(LNK_Error_UnresolvedSymbol, exp.obj_path, exp.lib_path, "unresolved export symbol: %S", pe_string_from_export_parse(scratch.arena, exp));
+        if ( ! config->force) { lnk_exit(LNK_Error_UnresolvedSymbol); }
+        scratch_end(scratch);
         continue;
       }
 
-      lnk_export_apply_match(config->arena, exp, match);
+      lnk_export_apply_match(config->arena, &exp, match);
     }
 
     // push resolved export
-    pe_export_parse_list_push_node(&resolved_exports, exp_n);
+    pe_export_parse_list_push(arena, &result, exp);
   }
 
-  if (has_unresolved_exports && !config->force) { lnk_exit(LNK_Error_UnresolvedSymbol); }
-  return resolved_exports;
+  return result;
+}
+
+internal force_inline int
+lnk_imp_libs_kv_sort(void *raw_a, void *raw_b)
+{
+  HashMapKeyValue *key_a = raw_a, *key_b = raw_b;
+  LNK_Lib *a = key_a->key.key_raw, *b = key_b->key.key_raw;
+  return a->input_idx < b->input_idx;
 }
 
 internal LNK_LinkResult
@@ -2430,26 +2445,9 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
   // link inputer
   lnk_link_inputs(tp, arena, config, inputer, symtab, link);
 
-  MSCRT_FeatFlags image_feat_flags = 0;
-  for EachNode(obj_n, LNK_ObjNode, link->objs.first) {
-    image_feat_flags |= lnk_obj_get_features(&obj_n->data);
-  }
-  if (image_feat_flags & MSCRT_FeatFlag_GUARD_STACK) {
-    // /GS marks compiler capability even when no function needs the CRT.
-    // Retain an available load config without introducing a CRT dependency.
-    String8 load_config_name = str8_lit(MSCRT_LOAD_CONFIG_SYMBOL_NAME);
-    B32 has_load_config = lnk_symbol_table_search(symtab, load_config_name) != 0;
-    for (LNK_LibNode *node = link->libs.first; node && !has_load_config; node = node->next) {
-      has_load_config = lnk_search_lib(&node->data, load_config_name, 0);
-    }
-    if (has_load_config) {
-      lnk_include_symbol(config, load_config_name, 0);
-    }
-  }
-
   {
     ProfBegin("Push Linker Symbols");
-    String8 linker_symbols_obj = lnk_make_linker_obj(arena->v[0], config, image_feat_flags);
+    String8 linker_symbols_obj = lnk_make_linker_obj(arena->v[0], config, link->image_feat_flags);
     lnk_inputer_push_obj_linkgen(inputer, 0, str8_lit("* Linker Symbols *"), linker_symbols_obj);
     ProfEnd();
   }
@@ -2480,17 +2478,29 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
       B32                is_delay_load  = lnk_is_dll_delay_load(config, import_header.dll_name);
       String8List       *dll_names      = is_delay_load ? &delayed_dll_names : &static_dll_names;
       HashMap           *imports_hm     = is_delay_load ? &delayed_imports_hm : &static_imports_hm;
-      PE_MakeImportList *import_symbols = hash_map_search_path_raw(imports_hm, import_header.dll_name);
+      HashMap           *imp_lib_hm     = hash_map_search_path_raw(imports_hm, import_header.dll_name);
 
-      // create record for a first time-DLL
-      if (import_symbols == 0) {
-        import_symbols = push_array(scratch.arena, PE_MakeImportList, 1);
+      // create dll -> import libs hash map
+      if (imp_lib_hm == 0) {
         str8_list_push(scratch.arena, dll_names, import_header.dll_name);
-        hash_map_push_path_raw(scratch.arena, imports_hm, import_header.dll_name, import_symbols);
+
+        imp_lib_hm = push_array(scratch.arena, HashMap, 1);
+        hash_map_push_path_raw(scratch.arena, imports_hm, import_header.dll_name, imp_lib_hm);
       }
 
-      // push make import info
-      pe_make_import_header_list_push(scratch.arena, import_symbols, (PE_MakeImport){ .header = import->input->data, .make_jump_thunk = import->make_jump_thunk });
+      LNK_ImportPtrList *import_symbols = hash_map_search_raw_raw(imp_lib_hm, import->input->lib);
+
+      // create lib -> import symbols hash map
+      if (import_symbols == 0) {
+        import_symbols = push_array(scratch.arena, LNK_ImportPtrList, 1);
+        hash_map_push_raw_raw(scratch.arena, imp_lib_hm, import->input->lib, import_symbols);
+      }
+
+      // append import for the reference list
+      LNK_ImportPtrNode *import_ref = push_array(scratch.arena, LNK_ImportPtrNode, 1);
+      import_ref->v = import;
+      SLLQueuePush(import_symbols->first, import_symbols->last, import_ref);
+      import_symbols->count += 1;
     }
     AssertAlways(delayed_dll_names.node_count == delayed_imports_hm.count);
     AssertAlways(static_dll_names.node_count == static_imports_hm.count);
@@ -2502,19 +2512,43 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
       COFF_TimeStamp time_stamp = COFF_TimeStamp_Max;
       B32            emit_biat  = config->import_table_emit_biat == LNK_SwitchState_Yes;
       B32            emit_uiat  = config->import_table_emit_uiat == LNK_SwitchState_Yes;
+      String8 linker_debug_symbols = lnk_make_linker_debug_symbols(scratch.arena, config->machine);
 
       for EachNode(name, String8Node, delayed_dll_names.first) {
-        PE_MakeImportList *imports              = hash_map_search_path_raw(&delayed_imports_hm, name->string);
-        String8            import_debug_symbols = lnk_make_dll_import_debug_symbols(scratch.arena, config->machine, name->string);
-        String8            import_obj           = pe_make_import_dll_obj_delayed(arena->v[0], time_stamp, config->machine, name->string, config->delay_load_helper_name, import_debug_symbols, *imports, emit_biat, emit_uiat);
-        lnk_inputer_push_obj(inputer, 0, str8f(inputer->arena, "Import:%S", name->string), import_obj);
+        HashMap *imp_libs_hm = hash_map_search_path_raw(&delayed_imports_hm, name->string);
+        Assert(imp_libs_hm->count != 0);
+
+        HashMapKeyValue *imp_libs_kv = key_value_from_hash_map(scratch.arena, imp_libs_hm);
+        radsort(imp_libs_kv, imp_libs_hm->count, lnk_imp_libs_kv_sort);
+
+        String8             image_name     = name->next == 0 ? lnk_get_image_name(config) : str8_zero();
+        PE_MakeImportTable *table          = pe_make_delayed_import_table(scratch.arena, time_stamp, config->machine, name->string, config->delay_load_helper_name, emit_biat, emit_uiat, image_name);
+        String8             descriptor_obj = pe_make_delayed_dlldesc_obj(arena->v[0], table, linker_debug_symbols);
+        LNK_Lib            *first_lib      = imp_libs_kv[0].key.key_raw;
+        lnk_inputer_push_obj(inputer, first_lib, name->string, descriptor_obj);
+
+        for EachIndex(i, imp_libs_hm->count) {
+          Temp temp = temp_begin(scratch.arena);
+          LNK_Lib           *imp_lib  = imp_libs_kv[i].key.key_raw;
+          LNK_ImportPtrList *imp_syms = imp_libs_kv[i].value.value_raw;
+          PE_MakeImportList make_imports = {0};
+          for EachNode(n, LNK_ImportPtrNode, imp_syms->first) {
+            pe_make_import_header_list_push(temp.arena, &make_imports, (PE_MakeImport){ n->v->input->data, n->v->make_jump_thunk });
+          }
+
+          String8 imp_debug = lnk_make_dll_import_debug_symbols(temp.arena, config->machine, name->string);
+          String8 imp_obj = pe_make_delayed_imports_obj(arena->v[0], table, make_imports, imp_debug, i + 1 == imp_libs_hm->count);
+          lnk_inputer_push_obj(inputer, imp_lib, str8f(inputer->arena, "Import:%S", name->string), imp_obj);
+          temp_end(temp);
+        }
+
       }
 
-      String8 linker_debug_symbols = lnk_make_linker_debug_symbols(arena->v[0], config->machine);
-      String8 null_desc_obj        = pe_make_null_import_descriptor_delayed(arena->v[0], time_stamp, config->machine, linker_debug_symbols);
-      String8 null_thunk_obj       = pe_make_null_thunk_data_obj_delayed(arena->v[0], lnk_get_image_name(config), time_stamp, config->machine, linker_debug_symbols);
-      lnk_inputer_push_obj(inputer, 0, str8_lit("* Delayed Null Import Descriptor *"), null_desc_obj);
-      lnk_inputer_push_obj(inputer, 0, str8_lit("* Delayed Null Thunk Data *"),        null_thunk_obj);
+      LNK_Symbol *null_descriptor = lnk_symbol_table_search(symtab, str8_lit("__NULL_DELAY_IMPORT_DESCRIPTOR"));
+      if (null_descriptor == 0 || lnk_interp_from_symbol(null_descriptor) == COFF_SymbolValueInterp_Undefined) {
+        String8 null_desc_obj = pe_make_null_import_descriptor_delayed(arena->v[0], time_stamp, config->machine, linker_debug_symbols);
+        lnk_inputer_push_obj(inputer, 0, str8_lit("* Delayed Null Import Descriptor *"), null_desc_obj);
+      }
 
       ProfEnd();
     }
@@ -2524,22 +2558,44 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
       ProfBegin("Build Static Import Table");
 
       COFF_TimeStamp time_stamp = COFF_TimeStamp_Max;
-
-      for (String8Node *dll_name_n = static_dll_names.first; dll_name_n != 0; dll_name_n = dll_name_n->next) {
-        PE_MakeImportList *imports              = hash_map_search_path_raw(&static_imports_hm, dll_name_n->string);
-        String8            import_debug_symbols = lnk_make_dll_import_debug_symbols(scratch.arena, config->machine, dll_name_n->string);
-        String8            import_obj           = pe_make_import_dll_obj_static(arena->v[0], time_stamp, config->machine, dll_name_n->string, import_debug_symbols, *imports, dll_name_n->next != 0);
-        lnk_inputer_push_obj(inputer, 0, str8f(inputer->arena, "Import:%S", dll_name_n->string), import_obj);
-      }
-
       String8 linker_debug_symbols = lnk_make_linker_debug_symbols(scratch.arena, config->machine);
-      String8 null_thunk_obj       = pe_make_null_thunk_data_obj(arena->v[0], lnk_get_image_name(config), time_stamp, config->machine, linker_debug_symbols);
-      LNK_Symbol *null_descriptor = lnk_symbol_table_search(symtab, str8_lit("__NULL_IMPORT_DESCRIPTOR"));
-      if (!null_descriptor || lnk_interp_from_symbol(null_descriptor) == COFF_SymbolValueInterp_Undefined) {
-        String8 null_desc_obj = pe_make_null_import_descriptor_obj(arena->v[0], time_stamp, config->machine, linker_debug_symbols);
-        lnk_inputer_push_obj_linkgen(inputer, 0, str8_lit("* Null Import Descriptor *"), null_desc_obj);
+
+      for EachNode(name, String8Node, static_dll_names.first) {
+        HashMap *imp_libs_hm = hash_map_search_path_raw(&static_imports_hm, name->string);
+        Assert(imp_libs_hm->count != 0);
+
+        HashMapKeyValue *imp_libs_kv = key_value_from_hash_map(scratch.arena, imp_libs_hm);
+        radsort(imp_libs_kv, imp_libs_hm->count, lnk_imp_libs_kv_sort);
+
+        PE_MakeImportTable *table          = pe_make_static_import_table(scratch.arena, time_stamp, config->machine, name->string);
+        String8             descriptor_obj = pe_make_static_dlldesc_obj(arena->v[0], table, linker_debug_symbols);
+        LNK_Lib            *first_lib      = imp_libs_kv[0].key.key_raw;
+        lnk_inputer_push_obj(inputer, first_lib, name->string, descriptor_obj);
+
+        for EachIndex(i, imp_libs_hm->count) {
+          Temp temp = temp_begin(scratch.arena);
+
+          LNK_Lib           *imp_lib      = imp_libs_kv[i].key.key_raw;
+          LNK_ImportPtrList *imp_syms     = imp_libs_kv[i].value.value_raw;
+          PE_MakeImportList  make_imports = {0};
+          for EachNode(n, LNK_ImportPtrNode, imp_syms->first) {
+            pe_make_import_header_list_push(temp.arena, &make_imports, (PE_MakeImport){ n->v->input->data, n->v->make_jump_thunk });
+          }
+
+          String8 imp_debug = lnk_make_dll_import_debug_symbols(temp.arena, config->machine, name->string);
+          String8 imp_obj   = pe_make_static_imports_obj(arena->v[0], table, make_imports, imp_debug, i + 1 == imp_libs_hm->count);
+          lnk_inputer_push_obj(inputer, imp_lib, str8f(inputer->arena, "Import:%S", name->string), imp_obj);
+
+          temp_end(temp);
+        }
+
       }
-      lnk_inputer_push_obj_linkgen(inputer, 0, str8_lit("* Null Thunk Data *"),        null_thunk_obj);
+
+      LNK_Symbol *null_descriptor = lnk_symbol_table_search(symtab, str8_lit("__NULL_IMPORT_DESCRIPTOR"));
+      if (null_descriptor == 0 || lnk_interp_from_symbol(null_descriptor) == COFF_SymbolValueInterp_Undefined) {
+        String8 null_desc_obj = pe_make_null_import_descriptor_obj(arena->v[0], time_stamp, config->machine, linker_debug_symbols);
+        lnk_inputer_push_obj(inputer, 0, str8_lit("* Null Import Descriptor *"), null_desc_obj);
+      }
 
       ProfEnd();
     }
@@ -2563,11 +2619,17 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
   PE_FinalizedExports finalized_exports = {0};
   if (config->export_symbol_list.count) {
     ProfBegin("Build Export Table");
+    PE_ExportParseList resolved_exports = lnk_resolved_exports_from_config(arena->v[0], config, symtab, link->exports);
+    if (resolved_exports.count) {
+      String8 finalize_error = pe_finalize_export_list(arena->v[0], resolved_exports, &finalized_exports);
+      if (finalize_error.size) {
+        lnk_error(LNK_Error_ExportTable, "%S", finalize_error);
+        lnk_exit(1);
+      }
 
-    PE_ExportParseList resolved_exports = lnk_resolved_exports_from_config(config, symtab, link->exports);
-    finalized_exports = pe_finalize_export_list(arena->v[0], resolved_exports);
-    String8 edata_obj = pe_make_edata_obj(arena->v[0], lnk_get_image_name(config), COFF_TimeStamp_Max, config->machine, finalized_exports);
-    lnk_inputer_push_obj_linkgen(inputer, 0, str8_lit("* Exports *"), edata_obj);
+      String8 edata_obj = pe_make_edata_obj(arena->v[0], lnk_get_image_name(config), COFF_TimeStamp_Max, config->machine, finalized_exports);
+      lnk_inputer_push_obj_linkgen(inputer, 0, str8_lit("* Exports *"), edata_obj);
+    }
 
     ProfEnd();
   }
@@ -2622,7 +2684,7 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
 
       if (pe_is_res(res_data)) {
         str8_list_push(scratch.arena, &res_data_list, res_data);
-        String8 stable_res_path = lnk_make_full_path(scratch.arena, config->path_style, config->work_dir, node->string);
+        String8 stable_res_path = lnk_make_full_path(scratch.arena, config->path_style, g_io_work_dir, node->string);
         str8_list_push(scratch.arena, &res_path_list, stable_res_path);
       } else {
         lnk_error(LNK_Error_LoadRes, "file is not of RES format: %S", node->string);
@@ -2633,7 +2695,7 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
     if (res_data_list.node_count > 0) {
       ProfBegin("Build * Resources *");
       String8 obj_name = str8_lit("* Resources *");
-      String8 obj_data = lnk_make_res_obj(arena->v[0], res_data_list, res_path_list, config->machine, config->time_stamp, config->work_dir, config->path_style, obj_name);
+      String8 obj_data = lnk_make_res_obj(arena->v[0], res_data_list, res_path_list, config->machine, config->time_stamp, g_io_work_dir, config->path_style, obj_name);
       lnk_inputer_push_obj_linkgen(inputer, 0, obj_name, obj_data);
       ProfEnd();
     }
@@ -2641,10 +2703,18 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
 
   if (lnk_do_debug_info(config)) {
     {
+      String8 linker_path = get_process_info()->binary_file_path;
+
+      // the command line in * Linker * doesn't have inputs because it can overflow the 64KiB symbol limit on S_ENVBLOCK
+      // so only switches are stored
+      String8List cmd_line_list = lnk_data_from_cmd_line(scratch.arena, config->cmd_line);
+      String8     pdb_cmd_line  = str8_list_join(scratch.arena, &cmd_line_list, 0);
+
       ProfBegin("Build * Linker * Obj");
-      String8 obj_name     = str8_lit("* Linker *");
-      String8 obj_data     = lnk_make_linker_coff_obj(arena->v[0], config->time_stamp, config->machine, config->work_dir, lnk_get_image_name(config), config->pdb_name, config->raw_cmd_line, obj_name);
-      lnk_inputer_push_obj_linkgen(inputer, 0, obj_name, obj_data);
+      String8    obj_name = str8_lit("* Linker *");
+      String8    obj_data = lnk_make_linker_coff_obj(arena->v[0], config->time_stamp, config->machine, g_io_work_dir, linker_path, config->pdb_name, pdb_cmd_line, obj_name);
+      LNK_Input *input    = lnk_inputer_push_obj_linkgen(inputer, 0, obj_name, obj_data);
+      input->exclude_from_debug_info = 0;
       ProfEnd();
     }
 
@@ -2770,9 +2840,9 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
 
         String8List        ref_messages = {0};
         U64                refs_count   = 0;
-        LNK_ObjSymbolRef **refs         = lnk_ref_from_symbol_many(scratch.arena, symbol, &refs_count);
+        LNK_SymbolHandle **refs         = lnk_ref_from_symbol_many(scratch.arena, symbol, &refs_count);
         for EachIndex(ref_idx, refs_count) {
-          LNK_ObjSymbolRef   *ref           = refs[ref_idx];
+          LNK_SymbolHandle   *ref           = refs[ref_idx];
           LNK_Obj            *obj           = ref->obj;
           String8             string_table  = lnk_coff_string_table_from_obj(obj);
 
@@ -3044,13 +3114,13 @@ lnk_obj_indices_from_section_counts(Arena *arena, U64 worker_count, LNK_Obj **ob
 }
 
 internal B32
-lnk_resolve_reloc_target_symbol(Arena *arena, LNK_SymbolTable *symtab, LNK_ObjSymbolRef symbol, String8 pass_name, LNK_ObjSymbolRef *resolved_symbol_out, U32 *resolved_value_out)
+lnk_resolve_reloc_target_symbol(Arena *arena, LNK_SymbolTable *symtab, LNK_SymbolHandle symbol, String8 pass_name, LNK_SymbolHandle *resolved_symbol_out, U32 *resolved_value_out)
 {
   Temp temp = temp_begin(arena);
  
   B32              is_resolved  = 1;
   HashMap          seen_hm      = {0};
-  LNK_ObjSymbolRef result       = symbol;
+  LNK_SymbolHandle result       = symbol;
   U32              result_value = 0;
 
   for (;;) {
@@ -3062,7 +3132,7 @@ lnk_resolve_reloc_target_symbol(Arena *arena, LNK_SymbolTable *symtab, LNK_ObjSy
     }
 
     // resolve symbol
-    LNK_ObjSymbolRef next_ref = {0};
+    LNK_SymbolHandle next_ref = {0};
     if (lnk_resolve_symbol(symtab, result, &next_ref) == 0) {
       break;
     }
@@ -3141,7 +3211,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_ref_task)
       for EachNode(root_n, LNK_IncludeSymbolNode, config->include_symbol_list.first) {
         LNK_Symbol       *root     = lnk_symbol_table_search(symtab, root_n->v.name);
         if (root == 0) { continue; }
-        LNK_ObjSymbolRef  root_ref = lnk_ref_from_symbol(root);
+        LNK_SymbolHandle  root_ref = lnk_ref_from_symbol(root);
 
         LNK_RelocRefs r = {0};
         r.obj                 = root_ref.obj;
@@ -3199,7 +3269,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_ref_task)
           COFF_Reloc *reloc = &batch->v[i].relocs.v[reloc_idx];
 
           // reloc -> symbol
-          LNK_ObjSymbolRef ref_symbol = (LNK_ObjSymbolRef){ .obj = batch->v[i].obj, .symbol_idx = reloc->isymbol };
+          LNK_SymbolHandle ref_symbol = (LNK_SymbolHandle){ .obj = batch->v[i].obj, .symbol_idx = reloc->isymbol };
           lnk_resolve_reloc_target_symbol(scratch2.arena, symtab, ref_symbol, str8_lit("/OPT:REF"), &ref_symbol, 0);
 
           // skip unresolved symbol
@@ -3415,7 +3485,7 @@ lnk_icf_scope_from_section_number(LNK_Obj *obj, U32 section_number)
 
     // query COMDAT symlink that is associated with the section number
     // because the properties are stored in the symbol table
-    LNK_ObjSymbolRef comdat_ref = {0};
+    LNK_SymbolHandle comdat_ref = {0};
     if (lnk_obj_get_comdat_symlink_from_section_number(obj, section_number, &comdat_ref)) {
 
       // load COMDAT symbol name
@@ -3572,7 +3642,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_icf_task)
         if (symbol_off == off) { break; }
 
         if (symbol_idx < obj->coff.header.symbol_count) {
-          LNK_ObjSymbolRef target_ref      = { .obj = obj, .symbol_idx = symbol_idx };
+          LNK_SymbolHandle target_ref      = { .obj = obj, .symbol_idx = symbol_idx };
           B32              is_symbol_found = lnk_resolve_reloc_target_symbol(scratch.arena, task->symtab, target_ref, str8_lit("/OPT:ICF"), &target_ref, 0);
           if (is_symbol_found) {
             COFF_ParsedSymbol symbol = lnk_parsed_symbol_from_coff_symbol_idx_no_name(target_ref.obj, target_ref.symbol_idx);
@@ -3750,7 +3820,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_icf_task)
             target = push_array(scratch2.arena, RelocTarget, 1);
             *target = (RelocTarget){0};
 
-            LNK_ObjSymbolRef target_ref      = { .obj = obj, .symbol_idx = r->isymbol };
+            LNK_SymbolHandle target_ref      = { .obj = obj, .symbol_idx = r->isymbol };
             U32              target_value    = 0;
             B32              is_symbol_found = lnk_resolve_reloc_target_symbol(scratch2.arena, task->symtab, target_ref, str8_lit("/OPT:ICF"), &target_ref, &target_value);
             if (is_symbol_found) {
@@ -3790,7 +3860,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_icf_task)
 
                 // use the selected COMDAT leader so equivalent targets hash alike
                 if (target_obj->coff.sections.headers[target_sect].flags & COFF_SectionFlag_LnkCOMDAT) {
-                  LNK_ObjSymbolRef leader_ref = {0};
+                  LNK_SymbolHandle leader_ref = {0};
                   if (lnk_obj_get_comdat_symlink_from_section_number(target_obj, target_sect, &leader_ref)) {
                     COFF_ParsedSymbol leader_symbol = lnk_parsed_symbol_from_coff_symbol_idx_no_name(leader_ref.obj, leader_ref.symbol_idx);
                     if (leader_symbol.section_number != 0 && leader_symbol.section_number <= leader_ref.obj->coff.sections.count_no_null) {
@@ -4157,7 +4227,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_icf_task)
     contrib_obj->coff.sections.headers[contrib->section_number].flags |= COFF_SectionFlag_LnkRemove;
 
     // update folded section COMDAT symlink to point to the leader section
-    contrib_obj->symlinks[contrib->section_number] = (LNK_ObjSymbolRef){ leader_obj, leader_obj->coff.sections.comdats[leader->section_number] };
+    contrib_obj->symlinks[contrib->section_number] = (LNK_SymbolHandle){ leader_obj, leader_obj->coff.sections.comdats[leader->section_number] };
 
     #if LNK_PARANOID
     String8 section_name = lnk_obj_section_name_from_section_number(contrib_obj, contrib->section_number);
@@ -4171,7 +4241,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_icf_task)
   ProfBegin("Apply Associated Folds");
   for EachNode(fold, AssocFold, assoc_first) {
     fold->obj->coff.sections.headers[fold->section_number].flags |= COFF_SectionFlag_LnkRemove;
-    fold->obj->symlinks[fold->section_number] = (LNK_ObjSymbolRef){ fold->leader_obj, fold->leader_obj->coff.sections.comdats[fold->leader_section_number] };
+    fold->obj->symlinks[fold->section_number] = (LNK_SymbolHandle){ fold->leader_obj, fold->leader_obj->coff.sections.comdats[fold->leader_section_number] };
   }
   ProfEnd();
   barrier_wait(tp->barrier);
@@ -4232,7 +4302,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_icf_task)
     U64      obj_idx = task->obj_indices[task_id].v[i];
     LNK_Obj *obj     = objs[obj_idx];
     for LNK_EachCoffSection(it, obj) {
-      LNK_ObjSymbolRef symlink_ref = {0};
+      LNK_SymbolHandle symlink_ref = {0};
       if (!lnk_obj_get_comdat_symlink_from_section_number(obj, it.v.section_number, &symlink_ref)) { continue; }
 
       Temp temp = temp_begin(scratch.arena);
@@ -4241,7 +4311,7 @@ THREAD_POOL_TASK_FUNC(lnk_opt_icf_task)
       U64     hop_cap   = 1024;
       for(; hop_count < hop_cap; hop_count += 1) {
         COFF_ParsedSymbol symlink_parsed = lnk_parsed_symbol_from_coff_symbol_idx_no_name(symlink_ref.obj, symlink_ref.symbol_idx);
-        LNK_ObjSymbolRef next_symlink_ref = {0};
+        LNK_SymbolHandle next_symlink_ref = {0};
         if (!lnk_obj_get_comdat_symlink_from_section_number(symlink_ref.obj, symlink_parsed.section_number, &next_symlink_ref)) { break; }
         if (MemoryMatchStruct(&next_symlink_ref, &symlink_ref)) { break; }
         if (hash_map_search_string_u64(&seen_hm, str8_struct(&next_symlink_ref)) != 0) {
@@ -4314,7 +4384,7 @@ lnk_should_gather_section(LNK_Obj *obj, U64 section_number, COFF_SectionHeader *
       return 0;
     }
 
-    LNK_ObjSymbolRef symlink_ref = {0};
+    LNK_SymbolHandle symlink_ref = {0};
     if (!lnk_obj_get_comdat_symlink_from_section_number(obj, section_number, &symlink_ref)) {
       return 0;
     }
@@ -4524,7 +4594,7 @@ THREAD_POOL_TASK_FUNC(lnk_set_comdat_leaders_contribs_task)
 
     if (~*it.v.flags & COFF_SectionFlag_LnkCOMDAT) { continue; }
 
-    LNK_ObjSymbolRef symlink_ref = {0};
+    LNK_SymbolHandle symlink_ref = {0};
     if ( ! lnk_obj_get_comdat_symlink_from_section_number(obj, section_number, &symlink_ref)) { continue; }
 
     COFF_ParsedSymbol symlink_parsed = lnk_parsed_symbol_from_coff_symbol_idx_no_name(symlink_ref.obj, symlink_ref.symbol_idx);
@@ -4565,7 +4635,7 @@ THREAD_POOL_TASK_FUNC(lnk_patch_comdat_leaders_task)
     COFF_SymbolValueInterpType interp = coff_interp_from_parsed_symbol(symbol);
     if (interp != COFF_SymbolValueInterp_Regular) { continue; }
 
-    LNK_ObjSymbolRef symlink_ref = {0};
+    LNK_SymbolHandle symlink_ref = {0};
     if ( ! lnk_obj_get_comdat_symlink_from_section_number(obj, symbol.section_number, &symlink_ref)) { continue; }
 
     COFF_ParsedSymbol leader_symbol = lnk_parsed_symbol_from_coff_symbol_idx_no_name(symlink_ref.obj, symlink_ref.symbol_idx);
@@ -4758,7 +4828,7 @@ THREAD_POOL_TASK_FUNC(lnk_patch_common_block_leaders_task)
   for (U64 contrib_idx = contrib_range.min; contrib_idx < contrib_range.max; contrib_idx += 1) {
     LNK_CommonBlockContrib *contrib        = &task->u.patch_symtabs.common_block_contribs[contrib_idx];
     LNK_Symbol             *symbol         = contrib->symbol;
-    LNK_ObjSymbolRef        symbol_ref     = lnk_ref_from_symbol(symbol);
+    LNK_SymbolHandle        symbol_ref     = lnk_ref_from_symbol(symbol);
     U64                     section_number = task->u.patch_symtabs.common_block_sect->sect_idx + 1;
 
     U64 primary_idx = lnk_obj_primary_symbol_idx_from_coff_symbol_idx(symbol_ref.obj, symbol_ref.symbol_idx);
@@ -4847,8 +4917,8 @@ lnk_patch_obj_symtab(LNK_SymbolTable *symtab, LNK_Obj *obj, B8 *was_symbol_patch
     COFF_SymbolValueInterpType fixup_dst_type = coff_interp_symbol(fixup_dst.section_number, fixup_dst.value, fixup_dst.storage_class);
     if (fixup_type != fixup_dst_type) { continue; }
 
-    LNK_ObjSymbolRef symbol_to_resolve = { .obj = obj, .symbol_idx = symbol_idx };
-    LNK_ObjSymbolRef fixup_symbol      = {0};
+    LNK_SymbolHandle symbol_to_resolve = { .obj = obj, .symbol_idx = symbol_idx };
+    LNK_SymbolHandle fixup_symbol      = {0};
     B32               is_resolved       = lnk_resolve_symbol(symtab, symbol_to_resolve, &fixup_symbol);
     if (is_resolved) {
       COFF_ParsedSymbol          fixup_src          = lnk_parsed_symbol_from_coff_symbol_idx_no_name(fixup_symbol.obj, fixup_symbol.symbol_idx);
@@ -6097,11 +6167,19 @@ lnk_build_image(TP_Arena *arena, TP_Context *tp, LNK_Config *config, LNK_SymbolT
         lnk_finalize_section_layout(common_block_sect, config->file_align, config->function_pad_min);
         U32 common_block_cursor = common_block_sect->vsize;
 
-        // compute and assign offsets into the common block
         for EachIndex(contrib_idx, common_block_contribs_count) {
           LNK_CommonBlockContrib *contrib = &common_block_contribs[contrib_idx];
           U32 size  = contrib->u.size;
           U32 align = Min(32, u64_up_to_pow2(size)); // link.exe caps align at 32 bytes
+
+          // record obj common block contribution
+          LNK_SymbolHandle      contrib_owner   = lnk_ref_from_symbol(contrib->symbol);
+          LNK_ObjCommonContrib *record = push_array(arena->v[0], LNK_ObjCommonContrib, 1);
+          record->symbol_idx = contrib_owner.symbol_idx;
+          record->size       = size;
+          SLLStackPush(contrib_owner.obj->common_contribs, record);
+
+          // advance cursor
           common_block_cursor = AlignPow2(common_block_cursor, align);
           contrib->u.offset = common_block_cursor;
           common_block_cursor += size;
@@ -6410,37 +6488,30 @@ lnk_build_image(TP_Arena *arena, TP_Context *tp, LNK_Config *config, LNK_SymbolT
 
     // patch import and import addr
     {
-      LNK_Section *idata_sect       = lnk_image_section_table_search(config, sectab, str8_lit(".idata"), PE_IDATA_SECTION_FLAGS);
-      LNK_Symbol  *null_import_desc = lnk_symbol_table_searchf(symtab, "__NULL_IMPORT_DESCRIPTOR");
-      LNK_Symbol  *null_thunk_data  = lnk_symbol_table_searchf(symtab, "\x7f%S_NULL_THUNK_DATA", lnk_get_image_name(config));
-      if (idata_sect && null_import_desc && null_thunk_data) {
-        COFF_ParsedSymbol   null_import_desc_parsed = lnk_parsed_from_symbol(null_import_desc);
-        LNK_SectionContrib *idata_first_contrib     = lnk_get_first_section_contrib(idata_sect);
-        PE_DataDirectory   *import_dir              = pe_data_directory_from_idx(image_data, &pe, PE_DataDirectoryIndex_IMPORT);
-        import_dir->virt_off  = image_section_table[idata_first_contrib->u.sect_idx + 1]->voff + idata_first_contrib->u.off;
-        import_dir->virt_size = null_import_desc_parsed.value - idata_first_contrib->u.off + sizeof(PE_ImportEntry);
+      Rng1U64 descriptors = lnk_voff_range_from_section_contribs(image_section_table, task.image_sects, str8_lit(".idata$2"));
+      Rng1U64 terminator  = lnk_voff_range_from_section_contribs(image_section_table, task.image_sects, str8_lit(".idata$3"));
+      if (dim_1u64(descriptors) && dim_1u64(terminator)) {
+        PE_DataDirectory *import_dir = pe_data_directory_from_idx(image_data, &pe, PE_DataDirectoryIndex_IMPORT);
+        import_dir->virt_off  = safe_cast_u32(descriptors.min);
+        import_dir->virt_size = safe_cast_u32(Max(descriptors.max, terminator.max) - descriptors.min);
+      }
 
-        COFF_ParsedSymbol  null_thunk_data_parsed = lnk_parsed_from_symbol(null_thunk_data);
-        U64                null_thunk_data_voff   = image_section_table[null_thunk_data_parsed.section_number]->voff + null_thunk_data_parsed.value;
-        U64                first_import_foff      = image_section_table[idata_first_contrib->u.sect_idx+1]->foff + idata_first_contrib->u.off;
-        PE_ImportEntry    *first_import           = str8_deserial_get_raw_ptr(image_data, first_import_foff, sizeof(*first_import));
-        PE_DataDirectory  *import_addr_dir        = pe_data_directory_from_idx(image_data, &pe, PE_DataDirectoryIndex_IMPORT_ADDR);
-        import_addr_dir->virt_off  = first_import->import_addr_table_voff;
-        import_addr_dir->virt_size = null_thunk_data_voff - first_import->import_addr_table_voff /* null */ + coff_word_size_from_machine(config->machine);
+      Rng1U64 iat = lnk_voff_range_from_section_contribs(image_section_table, task.image_sects, str8_lit(".idata$5"));
+      if (dim_1u64(iat)) {
+        PE_DataDirectory *import_addr_dir = pe_data_directory_from_idx(image_data, &pe, PE_DataDirectoryIndex_IMPORT_ADDR);
+        import_addr_dir->virt_off  = safe_cast_u32(iat.min);
+        import_addr_dir->virt_size = safe_cast_u32(dim_1u64(iat));
       }
     }
 
     // patch delay imports
     {
-      LNK_Section *didat_sect       = lnk_image_section_table_search(config, sectab, str8_lit(".didat"), PE_IDATA_SECTION_FLAGS);
-      LNK_Symbol  *null_import_desc = lnk_symbol_table_search(symtab, str8_lit("__NULL_DELAY_IMPORT_DESCRIPTOR"));
-      LNK_Symbol  *last_null_thunk  = lnk_symbol_table_searchf(symtab,"\x7f%S_NULL_THUNK_DATA_DLA", lnk_get_image_name(config));
-      if (didat_sect && null_import_desc && last_null_thunk) {
-        COFF_ParsedSymbol   null_import_desc_parsed = lnk_parsed_from_symbol(null_import_desc);
-        LNK_SectionContrib *didat_first_contrib     = lnk_get_first_section_contrib(didat_sect);
-        PE_DataDirectory   *import_dir              = pe_data_directory_from_idx(image_data, &pe, PE_DataDirectoryIndex_DELAY_IMPORT);
-        import_dir->virt_off  = lnk_get_first_section_contrib_voff(image_section_table, didat_sect);
-        import_dir->virt_size = lnk_get_section_contrib_size(didat_sect);
+      Rng1U64 descriptors = lnk_voff_range_from_section_contribs(image_section_table, task.image_sects, str8_lit(".didat$2"));
+      Rng1U64 terminator  = lnk_voff_range_from_section_contribs(image_section_table, task.image_sects, str8_lit(".didat$3"));
+      if (dim_1u64(descriptors) && dim_1u64(terminator)) {
+        PE_DataDirectory *import_dir = pe_data_directory_from_idx(image_data, &pe, PE_DataDirectoryIndex_DELAY_IMPORT);
+        import_dir->virt_off  = safe_cast_u32(descriptors.min);
+        import_dir->virt_size = safe_cast_u32(Max(descriptors.max, terminator.max) - descriptors.min);
       }
     }
 
@@ -6718,7 +6789,7 @@ lnk_build_map(Arena *arena, String8 image_data, LNK_Config *config, LNK_SymbolTa
         LNK_Symbol *symbol = chunk->v[i].value;
         if (symbol == 0 || str8_match(symbol->name, str8_lit(LNK_NULL_SYMBOL), 0)) { continue; }
 
-        LNK_ObjSymbolRef  ref    = lnk_ref_from_symbol(symbol);
+        LNK_SymbolHandle  ref    = lnk_ref_from_symbol(symbol);
         COFF_ParsedSymbol parsed = lnk_parsed_from_symbol(symbol);
         COFF_SymbolValueInterpType interp = coff_interp_from_parsed_symbol(parsed);
         LNK_MapSymbol map_symbol = { .name = symbol->name, .is_func = COFF_SymbolType_IsFunc(parsed.type) };
@@ -7097,7 +7168,7 @@ THREAD_POOL_TASK_FUNC(lnk_serialize_rrt_type_data_task)
 
   // compute size of each source per task
   for EachIndex(ti_source, CV_TypeIndexSource_COUNT) {
-    Rng1U64 leaf_range = tp_work_range(cv_types->count[ti_source], tp->worker_count, task_id);
+    Rng1U64 leaf_range = tp_work_range(cv_types->cv.count[ti_source], tp->worker_count, task_id);
     for EachInRange(i, leaf_range) {
       CV_LeafHeader *leaf      = (CV_LeafHeader *)lnk_raw_type_from_index(cv_types, ti_source, i).str;
       String8        leaf_data = str8((U8 *)(leaf + 1), leaf->size - sizeof(leaf->kind));
@@ -7152,7 +7223,7 @@ THREAD_POOL_TASK_FUNC(lnk_serialize_rrt_type_data_task)
   U64 type_data_max = task->type_data_out->size;
   for EachIndex(ti_source, CV_TypeIndexSource_COUNT) {
     U64     cursor     = source_task_offsets[ti_source*tp->worker_count + task_id];
-    Rng1U64 leaf_range = tp_work_range(cv_types->count[ti_source], tp->worker_count, task_id);
+    Rng1U64 leaf_range = tp_work_range(cv_types->cv.count[ti_source], tp->worker_count, task_id);
     for EachInRange(i, leaf_range) {
       CV_LeafHeader *leaf       = (CV_LeafHeader *)lnk_raw_type_from_index(cv_types, ti_source, i).str;
       String8        leaf_data  = str8((U8 *)(leaf + 1), leaf->size - sizeof(leaf->kind));
@@ -7218,9 +7289,9 @@ lnk_run_type_server(LNK_Config *config)
   objs = lnk_debug_filter_objs(scratch.arena, objs, objs_count, &objs_count);
 
   // parse & merge types
-  LNK_CodeViewInput cv       = lnk_make_code_view_input(tp, arena, config, objs_count, objs, (LNK_RRT_Array){0});
+  LNK_CodeViewInput cv = lnk_make_code_view_input(tp, arena, config, objs_count, objs, (LNK_RRT_Array){0});
   Temp types_temp = temp_begin(arena->v[0]);
-  LNK_MergedTypes cv_types = lnk_merge_types(tp, types_temp.arena, &cv, LNK_MergeTypeFlag_BuildObjTiMap | LNK_MergeTypeFlag_ExportHashes);
+  LNK_MergedTypes cv_types = lnk_merge_types(tp, types_temp.arena, &cv, CV_MergeTypeFlag_BuildSourceTiMap | CV_MergeTypeFlag_ExportHashes);
 
   U64Array include_objs = {0};
   {
@@ -7257,11 +7328,11 @@ lnk_run_type_server(LNK_Config *config)
 
     // pack type index ranges
     for EachIndex(i, CV_TypeIndexSource_COUNT) {
-      rrt.ti_ranges[i] = r1u64(cv_types.min_type_indices[i], cv_types.min_type_indices[i] + cv_types.count[i]);
+      rrt.ti_ranges[i] = r1u64(cv_types.cv.min_type_indices[i], cv_types.cv.min_type_indices[i] + cv_types.cv.count[i]);
     }
 
     // copy pointers to type hashes
-    MemoryCopyArray(rrt.type_hashes_unpacked, cv_types.hashes);
+    MemoryCopyArray(rrt.type_hashes_unpacked, cv_types.cv.hashes);
   }
 
   rrt.obj_count = include_objs.count;
@@ -7271,7 +7342,7 @@ lnk_run_type_server(LNK_Config *config)
   for EachIndex(i, include_objs.count) {
     U64        obj_idx = include_objs.v[i];
     CV_DebugT *debug_t = &cv.debug_t_arr[obj_idx];
-    rrt.obj_leaf_counts[i] = debug_t->count;
+    rrt.obj_leaf_counts[i] = debug_t->leaf_stream.count;
   }
 
   // copy per object type index ranges
@@ -7304,7 +7375,7 @@ lnk_run_type_server(LNK_Config *config)
   rrt.obj_ti_maps = push_array(scratch.arena, CV_TypeIndex *, include_objs.count);
   for EachIndex(i, include_objs.count) {
     U64 obj_idx = include_objs.v[i];
-    rrt.obj_ti_maps[i] = cv_types.obj_ti_maps[obj_idx];
+    rrt.obj_ti_maps[i] = cv_types.cv.source_ti_maps[obj_idx];
   }
 
   // obj idx -> RRT obj idx hash map
@@ -7427,7 +7498,13 @@ lnk_run_lib(LNK_Config *config)
       pe_export_parse_list_push(scratch.arena, &exports, exp);
     }
 
-    PE_FinalizedExports finalized = pe_finalize_export_list(scratch.arena, exports);
+    PE_FinalizedExports finalized = {0};
+    String8 export_error = pe_finalize_export_list(scratch.arena, exports, &finalized);
+    if (export_error.size) {
+      lnk_error(LNK_Error_ExportTable, "%S", export_error);
+      lnk_exit(1);
+    }
+
     String8 debug_symbols = lnk_make_linker_debug_symbols(scratch.arena, config->machine);
     output = pe_make_import_lib(scratch.arena, config->machine, config->time_stamp, dll_name, debug_symbols, finalized);
 
@@ -7696,8 +7773,6 @@ lnk_fast_exit_run_child(U32 *exit_code_out)
       limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
       SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
     }
-
-    if ( ! CreateProcessW(exe_path, cmd_line_copy, 0, 0, TRUE, job ? CREATE_SUSPENDED : 0, 0, 0, &startup_info, &process)) { break; }
     if (job) {
       // nested jobs need Windows 8+; without one the child simply outlives a killed parent
       AssignProcessToJobObject(job, process.hProcess);
@@ -7753,6 +7828,9 @@ entry_point(CmdLine *cmdline)
 {
   Temp scratch = scratch_begin(0,0);
   lnk_log_begin();
+
+  // set up work directory for the IO
+  g_io_work_dir = get_current_path(scratch.arena);
 
   // init config from the command line
   LNK_Config *config = lnk_config_init(cmdline->exe_name, cmdline->argc, cmdline->argv);

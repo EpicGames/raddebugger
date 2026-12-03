@@ -45,7 +45,7 @@ typedef enum
   LNK_Error_InvalidStartIndex,
   LNK_Error_NoAccess,
   LNK_Error_NoSubsystem,
-  LNK_Error_OutOfExportOrdinals,
+  LNK_Error_ExportTable,
   LNK_Error_Telemetry,
   LNK_Error_UnsupportedMachine,
   LNK_Error_Mt,
@@ -126,6 +126,7 @@ typedef enum
   LNK_Warning_CyclicSymbol,
   LNK_Warning_RelocationAgainstRemovedAssociativeSection,
   LNK_Warning_UnsortedRelocations,
+  LNK_Warning_IllegalRelocation,
   LNK_Warning_Last,
   
   LNK_Error_Count

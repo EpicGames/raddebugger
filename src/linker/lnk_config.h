@@ -151,6 +151,7 @@ typedef enum
   LNK_CmdSwitch_Rad_PdbHashTypeNameLength,
   LNK_CmdSwitch_Rad_PdbHashTypeNameMap,
   LNK_CmdSwitch_Rad_PdbHashTypeNames,
+  LNK_CmdSwitch_Rad_PrivateSymbol,
   LNK_CmdSwitch_Rad_RemoveSection,
   LNK_CmdSwitch_Rad_SharedThreadPool,
   LNK_CmdSwitch_Rad_SharedThreadPoolMaxWorkers,
@@ -161,7 +162,6 @@ typedef enum
   LNK_CmdSwitch_Rad_UnresolvedSymbolLimit,
   LNK_CmdSwitch_Rad_UnresolvedSymbolRefLimit,
   LNK_CmdSwitch_Rad_Version,
-  LNK_CmdSwitch_Rad_WorkDir,
   LNK_CmdSwitch_Rad_Workers,
   LNK_CmdSwitch_Rad_WriteTempFiles,
   LNK_CmdSwitch_RadTypeServer,
@@ -378,6 +378,7 @@ typedef struct LNK_Config
   U64                        *manifest_resource_id;
   B32                         no_default_libs;
   B32                         force;
+  B32                         disable_asan_libs_directive;
   LNK_SwitchState             infer_asan_libs;
   Version                     link_ver;
   Version                     os_ver;
@@ -391,11 +392,11 @@ typedef struct LNK_Config
   String8List                 lib_dir_list;
   PathStyle                   path_style;
   LNK_ManifestOpt             manifest_opt;
-  String8                     work_dir;
   String8                     out_path;
   String8                     image_alt_path;
   String8                     imp_lib_name;
   String8                     raw_cmd_line;
+  LNK_CmdLine                 cmd_line;
   String8                     pdb_name;
   String8                     pdb_alt_path;
   String8                     pdb_stripped_name;
@@ -442,6 +443,7 @@ typedef struct LNK_Config
   HashMap                     disallow_lib_ht;
   HashMap                     fail_if_mismatch_ht;
   HashMap                     whole_archive_ht;
+  HashMap                     private_symbols_ht;
   B32                         whole_archive_all;
   U64                         unresolved_symbol_limit;
   U64                         unresolved_symbol_ref_limit;

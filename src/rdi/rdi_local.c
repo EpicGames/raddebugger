@@ -51,9 +51,10 @@ str8_from_rdi_string_idx(RDI_Parsed *rdi, U32 idx)
 }
 
 internal String8
-str8_from_rdi_path_node_idx(Arena *arena, RDI_Parsed *rdi, PathStyle path_style, U32 path_node_idx)
+str8_from_rdi_path_node_idx(Arena *arena, RDI_Parsed *rdi, U32 path_node_idx)
 {
   Temp scratch = scratch_begin(&arena, 1);
+  PathStyle path_style = PathStyle_Relative;
   String8List path_parts = {0};
   for(RDI_FilePathNode *fpn = rdi_element_from_name_idx(rdi, FilePathNodes, path_node_idx);
       fpn != rdi_element_from_name_idx(rdi, FilePathNodes, 0);
@@ -61,6 +62,10 @@ str8_from_rdi_path_node_idx(Arena *arena, RDI_Parsed *rdi, PathStyle path_style,
   {
     String8 path_part = {0};
     path_part.str = rdi_string_from_idx(rdi, fpn->name_string_idx, &path_part.size);
+    if (fpn->parent_path_node == 0) {
+      // Infer before splitting: the root's name retains the leading slash.
+      path_style = path_style_from_str8(path_part);
+    }
     String8List s = str8_split_path(scratch.arena, path_part);
     str8_list_concat_in_place(&s, &path_parts);
     path_parts = s;
@@ -551,7 +556,6 @@ lane_sync(); if(flags & (1ull<<(kind))) ProfScope((char *)rdi_name_title_from_du
   //
   DumpSubset(DataSections)
   {
-    if(lane_idx() == 0) { dumpf("\n"); }
     Rng1U64 range = lane_range(rdi->sections_count);
     for EachInRange(idx, range)
     {
@@ -559,7 +563,7 @@ lane_sync(); if(flags & (1ull<<(kind))) ProfScope((char *)rdi_name_title_from_du
       RDI_SectionKind  kind     = (RDI_SectionKind)idx;
       RDI_Section     *section  = &rdi->sections[idx];
       String8          kind_str = rdi_string_from_data_section_kind(scratch.arena, kind);
-      dumpf("  {%#010llx  %10u  %10u  %*s} // data_section[%I64u]\n", section->off, section->encoded_size, section->unpacked_size, 24, kind_str.str, idx);
+      dumpf("  {%#010llx  %10I64u  %10I64u  %*s} // data_section[%I64u]\n", section->off, section->encoded_size, section->unpacked_size, 24, kind_str.str, idx);
       scratch_end(scratch);
     }
   }

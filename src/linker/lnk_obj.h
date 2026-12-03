@@ -53,20 +53,30 @@ typedef struct LNK_Input   LNK_Input;
 typedef struct LNK_Lib     LNK_Lib;
 typedef struct LNK_ObjNode LNK_ObjNode;
 
+typedef struct LNK_ObjCommonContrib LNK_ObjCommonContrib;
+struct LNK_ObjCommonContrib
+{
+  LNK_ObjCommonContrib *next;
+  U64 symbol_idx;
+  U32 size;
+};
+
 typedef struct LNK_Obj
 {
-  String8           path;                    // path where object file was loaded from
-  LNK_ObjCoff       coff;                    // extracted COFF info about the object
-  B8                exclude_from_debug_info; // is object linkgen
-  U32               input_idx;               // input index of the object file
-  LNK_ObjSymbolRef *symlinks;                // indexed by COFF section number; slot zero is null
-  LNK_Lib          *lib;                     // library that contains the object
-  LNK_ObjNode      *self;                    // object node in the link list
-  LNK_Input        *input;
+  String8              path;                    // path where object file was loaded from
+  LNK_ObjCoff          coff;                    // extracted COFF info about the object
+  B8                   exclude_from_debug_info; // is object linkgen
+  U32                  input_idx;               // input index of the object file
+  LNK_SymbolHandle     *symlinks;               // indexed by COFF section number; slot zero is null
+  LNK_Lib              *lib;                    // library that contains the object
+  LNK_ObjNode          *self;                   // object node in the link list
+  LNK_Input            *input;
+  LNK_ObjCommonContrib *common_contribs;        // common block contributions; populated during image building pass
 
   // @type_server
   Rng1U64       ti_range;
   CV_TypeIndex *ti_map;
+  U64           ti_map_count;
   Rng1U64       pch_ti_range;
   U64           pch_obj_idx;
 } LNK_Obj;
@@ -253,7 +263,7 @@ internal U32              lnk_obj_get_features(LNK_Obj *obj);
 internal struct LNK_Lib * lnk_obj_get_lib(LNK_Obj *obj);
 internal String8          lnk_obj_get_lib_path(LNK_Obj *obj);
 internal U32              lnk_obj_get_removed_section_number(LNK_Obj *obj);
-internal B32              lnk_obj_get_comdat_symlink_from_section_number(LNK_Obj *obj, U64 section_number, LNK_ObjSymbolRef *symlink_out);
+internal B32              lnk_obj_get_comdat_symlink_from_section_number(LNK_Obj *obj, U64 section_number, LNK_SymbolHandle *symlink_out);
 internal U32List          lnk_obj_collect_associated_section_numbers(Arena *arena, LNK_Obj *obj, U32 root_section_number, COFF_SectionFlags skip_flags);
 
 // --- Symbol & Section Helpers ------------------------------------------------

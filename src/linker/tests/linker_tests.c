@@ -2541,6 +2541,154 @@ TEST(guard_cf_pulls_load_config)
   }
 }
 
+TEST(guard_stack_pulls_load_config_before_imports)
+{
+  // No entry point, exports, /GUARD, or /INCLUDE: only /GS may pull in the
+  // load-config member. Its import must be resolved before import generation.
+  // Synthetic objects/imports avoid depending on an installed compiler or CRT.
+
+  U8  load_config_data[0x40] = {0};
+  U32 load_config_size = sizeof(load_config_data);
+  U64 import_refs[2] = {0};
+  U64 anchor = 0;
+  MemoryCopy(load_config_data, &load_config_size, sizeof(load_config_size));
+
+  T_Ok(t_write_def_lib("loadcfg.lib", (T_COFF_DefLib){
+    .emit_second_member = 1,
+    .members = (T_COFF_DefLibMember[]){
+      {
+        .type = T_COFF_DefLibMember_Obj,
+        .obj = {
+          .path = str8_lit("loadcfg.obj"),
+          .sections = (T_COFF_DefSection[]){
+            { "loadcfg", ".rdata", str8_array_fixed(load_config_data), .flags = "r:data@8" },
+            {
+              "refs", ".gsref", str8_array_fixed(import_refs), .flags = "r:data@8",
+              .relocs = (T_COFF_DefReloc[]){
+                T_COFF_DefReloc(X64_Addr64, 0, "gs_dependency"),
+                T_COFF_DefReloc(X64_Addr64, 8, "__imp_gs_dependency"),
+                {0},
+              },
+            },
+            {0},
+          },
+          .symbols = (T_COFF_DefSymbol[]){
+            T_COFF_DefSymbol_Extern("_load_config_used", "loadcfg", 0),
+            T_COFF_DefSymbol_UndefFunc("gs_dependency"),
+            T_COFF_DefSymbol_Undef("__imp_gs_dependency"),
+            {0},
+          },
+        },
+      },
+      {
+        .type = T_COFF_DefLibMember_Import,
+        .import = { "gs_dependency.dll", "gs_dependency", COFF_ImportBy_Name, COFF_ImportHeader_Code },
+      },
+      {0},
+    },
+  }));
+
+  T_Ok(t_write_def_obj("root.obj", (T_COFF_DefObj){
+    .sections = (T_COFF_DefSection[]){
+      {
+        "root", ".data", str8_struct(&anchor), .flags = "rw:data@8",
+        .relocs = (T_COFF_DefReloc[]){
+          T_COFF_DefReloc(X64_Addr64, 0, "gs_anchor"),
+          {0},
+        },
+      },
+      {0},
+    },
+    .symbols = (T_COFF_DefSymbol[]){
+      T_COFF_DefSymbol_Undef("gs_anchor"),
+      {0},
+    },
+  }));
+
+  struct {
+    char *name;
+    B32 gs;
+    B32 archived;
+    B32 provider;
+  } cases[] = {
+    { "direct GS object, explicit load-config library", 1, 0, 1 },
+    { "archived GS object introducing /DEFAULTLIB",     1, 1, 1 },
+    { "direct object without GS",                       0, 0, 1 },
+    { "archived object without GS",                     0, 1, 1 },
+    { "GS without available load config",               1, 0, 0 },
+  };
+  for EachElement(case_idx, cases) {
+    t_infof("%s\n", cases[case_idx].name);
+   
+    T_COFF_DefObj gs_obj = {
+      .path = str8_lit("gs.obj"),
+      .sections = (T_COFF_DefSection[]){
+        { "anchor", ".data", str8_struct(&anchor), .flags = "rw:data@8" },
+        {0},
+      },
+      .symbols = (T_COFF_DefSymbol[]){
+        T_COFF_DefSymbol_AbsStatic("@feat.00", cases[case_idx].gs ? MSCRT_FeatFlag_GUARD_STACK : 0),
+        T_COFF_DefSymbol_Extern("gs_anchor", "anchor", 0),
+        {0},
+      },
+    };
+
+    if (cases[case_idx].archived) {
+      // Neither the feature bit nor the provider library is visible until this
+      // member is extracted. /NODEFAULTLIB would defeat this part of the test.
+      gs_obj.directives = (char *[]){ "/DEFAULTLIB:loadcfg.lib", 0 };
+      T_Ok(t_write_def_lib("gs.lib", (T_COFF_DefLib){
+        .emit_second_member = 1,
+        .members = (T_COFF_DefLibMember[]){
+          { .type = T_COFF_DefLibMember_Obj, .obj = gs_obj },
+          {0},
+        },
+      }));
+      t_invoke_linkerf("/dll /noentry /machine:x64 /opt:noref /opt:noicf /libpath:. /out:gs-image.dll root.obj gs.lib");
+    } else {
+      T_Ok(t_write_def_obj("gs.obj", gs_obj));
+      t_invoke_linkerf("/nodefaultlib /dll /noentry /machine:x64 /opt:noref /opt:noicf /out:gs-image.dll gs.obj %s",
+                      cases[case_idx].provider ? "loadcfg.lib" : "");
+    }
+    T_Ok(g_last_exit_code == 0);
+
+    String8 image = t_read_file(arena, str8_lit("gs-image.dll"));
+    PE_BinInfo bin = pe_bin_info_from_data(arena, image);
+    T_Ok(bin.entry_point == 0);
+    T_Ok(bin.data_dir_count > PE_DataDirectoryIndex_LOAD_CONFIG);
+    B32 expect_load_config = cases[case_idx].gs && cases[case_idx].provider;
+    T_Ok(dim_1u64(bin.data_dir_franges[PE_DataDirectoryIndex_LOAD_CONFIG]) == (expect_load_config ? load_config_size : 0));
+    if ( ! expect_load_config) {
+      T_Ok(dim_1u64(bin.data_dir_franges[PE_DataDirectoryIndex_IMPORT]) == 0);
+      continue;
+    }
+
+    COFF_SectionHeader *sections = (COFF_SectionHeader *)(image.str + bin.section_table_range.min);
+    PE_ParsedStaticImportTable imports = pe_static_imports_from_data(arena, bin.is_pe32, bin.section_count, sections, image, bin.data_dir_franges[PE_DataDirectoryIndex_IMPORT]);
+    T_Ok(imports.count == 1);
+    T_Ok(str8_match(imports.v[0].name, str8_lit("gs_dependency.dll"), 0));
+    T_Ok(imports.v[0].import_count == 1);
+    T_Ok(imports.v[0].imports[0].type == PE_ParsedImport_Name);
+    T_Ok(str8_match(imports.v[0].imports[0].u.name.string, str8_lit("gs_dependency"), 0));
+
+    // Finding the short-import member is insufficient: both the callable
+    // thunk and the IAT definition must have been generated and relocated.
+    COFF_SectionHeader *refs = coff_section_header_from_name(str8_zero(), sections, bin.section_count, str8_lit(".gsref"));
+    T_Ok(refs != 0);
+    U64 thunk_vaddr = 0, iat_vaddr = 0;
+    T_Ok(str8_deserial_read_struct(image, refs->foff, &thunk_vaddr) == sizeof(thunk_vaddr));
+    T_Ok(str8_deserial_read_struct(image, refs->foff + 8, &iat_vaddr) == sizeof(iat_vaddr));
+    T_Ok(iat_vaddr == bin.image_base + imports.v[0].import_address_table_voff);
+    T_Ok(thunk_vaddr >= bin.image_base);
+    U64 thunk_voff = thunk_vaddr - bin.image_base;
+    U64 thunk_off = pe_foff_from_voff(image, &bin, thunk_voff);
+    T_Ok(str8_match(str8_substr(image, rng_1u64(thunk_off, thunk_off + 2)), str8_lit("\xFF\x25"), 0));
+    S32 thunk_disp = 0;
+    T_Ok(str8_deserial_read_struct(image, thunk_off + 2, &thunk_disp) == sizeof(thunk_disp));
+    T_Ok((U64)((S64)thunk_voff + 6 + thunk_disp) == imports.v[0].import_address_table_voff);
+  }
+}
+
 TEST(section_sort)
 {
   COFF_SectionFlags data_flags = COFF_SectionFlag_CntInitializedData|COFF_SectionFlag_MemRead|COFF_SectionFlag_MemWrite|COFF_SectionFlag_Align1Bytes;
@@ -7758,7 +7906,7 @@ TEST(merge_duplicate_types)
   T_Ok(type_count == 5);
   
   CV_DebugT debug_t = cv_debug_t_from_data(arena, pdb_leaf_data_from_tpi(tpi), 4);
-  T_Ok(debug_t.count == type_count);
+  T_Ok(debug_t.leaf_stream.count == type_count);
 
   {
     CV_Leaf ptr_leaf  = cv_debug_t_get_leaf(&debug_t, 0);
@@ -7822,9 +7970,9 @@ TEST(cyclic_type)
   // make .debug$S with S_GPROC32 'foo'
   CV_DebugS debug_s = {0};
   String8 foo_proc = cv_make_symbol(arena, CV_SymKind_GPROC32, cv_make_proc32(arena, (CV_SymProc32){ .itype = 0x1001 }, str8_lit("foo")));
-  String8 symbols = cv_debug_s_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_Symbols, foo_proc.size);
+  String8 symbols = cv_c13_stream_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_Symbols, foo_proc.size);
   MemoryCopyStr8(symbols.str, foo_proc);
-  String8List debug_s_string = cv_data_from_debug_s_c13(arena, &debug_s, 1);
+  String8List debug_s_string = cv_c13_stream_data(arena, &debug_s, 1);
 
   String8 raw_coff = t_coff_from_def_obj(arena, (T_COFF_DefObj){
     .machine = T_COFF_DefSetMachine(X64),
@@ -8180,10 +8328,10 @@ TEST(validate_gsi)
   CV_DebugS debug_s = {0};
   for EachElement(i, symbols) {
     U64 size = cv_size_from_symbol(&symbols[i], CV_SymbolAlign);
-    String8 payload = cv_debug_s_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_Symbols, size);
+    String8 payload = cv_c13_stream_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_Symbols, size);
     cv_write_symbol(payload.str, 0, payload.size, &symbols[i], CV_SymbolAlign);
   }
-  String8List raw_debug_s_list = cv_data_from_debug_s_c13(arena, &debug_s, 1);
+  String8List raw_debug_s_list = cv_c13_stream_data(arena, &debug_s, 1);
   String8     raw_debug_s      = str8_list_join(arena, &raw_debug_s_list, 0);
 
   T_Ok(t_write_def_obj("debug.obj", (T_COFF_DefObj){
@@ -8243,10 +8391,10 @@ TEST(validate_gsi_procs_and_typedefs)
   CV_DebugS debug_s = {0};
   for EachElement(i, symbols) {
     U64 size = cv_size_from_symbol(&symbols[i], CV_SymbolAlign);
-    String8 payload = cv_debug_s_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_Symbols, size);
+    String8 payload = cv_c13_stream_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_Symbols, size);
     cv_write_symbol(payload.str, 0, payload.size, &symbols[i], CV_SymbolAlign);
   }
-  String8List raw_debug_s_list = cv_data_from_debug_s_c13(arena, &debug_s, 1);
+  String8List raw_debug_s_list = cv_c13_stream_data(arena, &debug_s, 1);
   String8     raw_debug_s      = str8_list_join(arena, &raw_debug_s_list, 0);
 
   T_Ok(t_write_def_obj("debug.obj", (T_COFF_DefObj){
@@ -8485,10 +8633,10 @@ TEST(pdbstripped)
     CV_DebugS debug_s = {0};
     for EachElement(i, symbols) {
       U64 size = cv_size_from_symbol(&symbols[i], CV_SymbolAlign);
-      String8 payload = cv_debug_s_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_Symbols, size);
+      String8 payload = cv_c13_stream_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_Symbols, size);
       cv_write_symbol(payload.str, 0, payload.size, &symbols[i], CV_SymbolAlign);
     }
-    String8List raw_debug_s_list = cv_data_from_debug_s_c13(arena, &debug_s, 1);
+    String8List raw_debug_s_list = cv_c13_stream_data(arena, &debug_s, 1);
     String8     raw_debug_s      = str8_list_join(arena, &raw_debug_s_list, 0);
 
     debug_obj = t_coff_from_def_obj(arena, (T_COFF_DefObj){
@@ -8885,14 +9033,14 @@ TEST(pdb_c13_without_symbols)
   CV_DebugS debug_s = {0};
   CV_C13Checksum checksum = { .name_off = 1, .kind = CV_C13ChecksumKind_Null };
   U64 checksum_size = AlignPow2(sizeof(checksum), CV_C13SubSectionAlign);
-  String8 checksums = cv_debug_s_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_FileChksms, checksum_size);
+  String8 checksums = cv_c13_stream_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_FileChksms, checksum_size);
   MemoryCopy(checksums.str, &checksum, sizeof(checksum));
 
   String8 file_names = str8_lit("\0checksums_only.c\0");
-  String8 strings = cv_debug_s_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_StringTable, file_names.size);
+  String8 strings = cv_c13_stream_alloc_subsection(arena, &debug_s, CV_C13SubSectionKind_StringTable, file_names.size);
   MemoryCopyStr8(strings.str, file_names);
 
-  String8List debug_data = cv_data_from_debug_s_c13(arena, &debug_s, 1);
+  String8List debug_data = cv_c13_stream_data(arena, &debug_s, 1);
   T_Ok(t_write_def_obj("checksums_only.obj", (T_COFF_DefObj){
     .machine = T_COFF_DefSetMachine(X64),
     .sections = (T_COFF_DefSection[]){
@@ -10990,6 +11138,199 @@ TEST(coff_section_name_offsets)
   T_Ok(coff_name_from_section_header(str8_zero(), &inline_header).size == 0);
 }
 
+TEST(overflow_export_ordinals)
+{
+  U64 export_count = max_U16 + 1;
+  T_COFF_DefSymbol *symbols = push_array(arena, T_COFF_DefSymbol, export_count + 1);
+  for EachIndex(i, export_count) {
+    String8 name = str8f(arena, "foo_%llu", i);
+    symbols[i] = (T_COFF_DefSymbol)T_COFF_DefSymbol_Extern(name.str, "text", 0);
+  }
+
+  T_Ok(t_write_file(str8_lit("test.obj"), t_coff_from_def_obj(arena,
+      (T_COFF_DefObj){
+        .machine = T_COFF_DefSetMachine(X64),
+        .sections = (T_COFF_DefSection[]){
+          { "text", ".text", str8_lit("\xC3"), .flags="rx:code@1" },
+          {0},
+        },
+        .symbols = symbols
+      })));
+
+  String8List list = {0};
+  for EachIndex(i, export_count) {
+    str8_list_pushf(arena, &list, "/EXPORT:foo_%llu,@%llu,NONAME", i, i);
+  }
+  String8 exports = str8_list_join(arena, &list, &(StringJoin){.sep = str8_lit("\n") });
+
+  t_write_file(str8_lit("exports.rsp"), exports);
+
+  t_invoke_linkerf("/subsystem:console /entry:foo test.obj @exports.rsp");
+
+  T_Ok(g_errors.size > t_find_matchf(g_errors, "Error(*): exporting too many ordinals; PE doesn't support more than 0xffff ordinals"));
+}
+
+TEST(ambiguous_export)
+{
+  T_Ok(t_write_file(str8_lit("test.obj"), t_coff_from_def_obj(arena,
+      (T_COFF_DefObj){
+        .machine = T_COFF_DefSetMachine(X64),
+        .sections = (T_COFF_DefSection[]){
+          { "targets", ".exptest", str8_lit("\xC3\x90\xC3"), .flags="rx:code@1" },
+          {0},
+        },
+        .symbols = (T_COFF_DefSymbol[]){
+          T_COFF_DefSymbol_Extern("foo", "targets", 0),
+          T_COFF_DefSymbol_Extern("bar", "targets", 2),
+          {0}
+        },
+      })));
+
+  enum {
+    Expected_Noname  = 1 << 0,
+    Expected_Private = 1 << 1,
+    Expected_Data    = 1 << 2,
+  };
+  struct {
+    char *directives;
+    U64   warning_count;
+    U64   target_offset;
+    U64   ordinal;
+    char *forwarder;
+    U32   flags;
+  } test_cases[] = {
+    { "/export:foo /export:foo",       0, 0, 1, "", 0 },
+    { "/export:foo,@3 /export:foo,@3", 0, 0, 3, "", 0 },
+
+    { "/export:foo /export:foo=bar", 1, 0, 1, "", 0 },
+    { "/export:foo=bar /export:foo", 1, 2, 1, "", 0 },
+
+    { "/export:foo /export:foo=KERNEL32.Sleep",                     1, 0, 1, "", 0 },
+    { "/export:foo=KERNEL32.Sleep /export:foo",                     1, 0, 1, "KERNEL32.Sleep", 0 },
+    { "/export:foo=KERNEL32.Sleep /export:foo=KERNEL32.LoadModule", 1, 0, 1, "KERNEL32.Sleep", 0 },
+    { "/export:foo=KERNEL32.LoadModule /export:foo=KERNEL32.Sleep", 1, 0, 1, "KERNEL32.LoadModule", 0 },
+    { "/export:foo=KERNEL32.Sleep /export:foo=KERNEL32.Sleep",      0, 0, 1, "KERNEL32.Sleep", 0 },
+
+    { "/export:foo /export:foo,PRIVATE",         1, 0, 1, "", 0 },
+    { "/export:foo,PRIVATE /export:foo",         1, 0, 1, "", Expected_Private },
+    { "/export:foo,PRIVATE /export:foo,PRIVATE", 0, 0, 1, "", Expected_Private },
+
+    { "/export:foo /export:foo,DATA",      1, 0, 1, "", 0 },
+    { "/export:foo,DATA /export:foo",      1, 0, 1, "", Expected_Data },
+    { "/export:foo,DATA /export:foo,DATA", 0, 0, 1, "", Expected_Data },
+
+    { "/export:foo,@3 /export:foo,@3,NONAME",        1, 0, 3, "", 0 },
+    { "/export:foo,@3,NONAME /export:foo,@3",        1, 0, 3, "", Expected_Noname },
+    { "/export:foo,@3,NONAME /export:foo,@3,NONAME", 0, 0, 3, "", Expected_Noname },
+
+    { "/export:foo /export:foo,@0", 1, 0, 1, "", 0 },
+    { "/export:foo /export:foo,@3", 1, 0, 1, "", 0 },
+    { "/export:foo,@3 /export:foo", 1, 0, 3, "", 0 },
+
+    { "/export:foo,@4 /export:foo,@3", 1, 0, 4, "", 0 },
+    { "/export:foo,@3 /export:foo,@4", 1, 0, 3, "", 0 },
+  };
+
+  for EachElement(i, test_cases) {
+    String8 dll_path = str8f(arena, "ambiguous_%llu.dll", i);
+    String8 lib_path = str8f(arena, "ambiguous_%llu.lib", i);
+
+    t_invoke_linkerf("test.obj /dll /noentry /nodefaultlib /opt:ref /opt:noicf /out:%S /implib:%S %s", dll_path, lib_path, test_cases[i].directives);
+    T_Ok(g_last_exit_code == 0);
+
+    // check both warning presence and absence
+    U64 warning_count = 0;
+    for (String8 text = g_errors; text.size; ) {
+      warning_count += t_match_line(&text, str8_lit("Warning(*): RADLINK: conflicting declarations for export \"foo\"; keeping first declaration"));
+    }
+    if (warning_count != test_cases[i].warning_count) {
+      t_errorf("case %llu: expected %llu ambiguity warnings, got %llu: %s\n",
+               i, test_cases[i].warning_count, warning_count,
+               test_cases[i].directives);
+    }
+    T_Ok(warning_count == test_cases[i].warning_count);
+
+    if (test_cases[i].warning_count) {
+      T_Ok(t_find_matchf(g_errors, "  first /EXPORT declared at: Command Line") != max_U64);
+    } else {
+      T_Ok(g_errors.size == 0);
+    }
+
+    String8 dll = t_read_file(arena, dll_path);
+    T_Ok(dll.size != 0);
+
+    PE_BinInfo            pe       = pe_bin_info_from_data(arena, dll);
+    COFF_SectionHeader   *sections = (COFF_SectionHeader *)str8_substr(dll, pe.section_table_range).str;
+    PE_ParsedExportTable  exports  = pe_exports_from_data(arena, pe.section_count, sections, dll, pe.data_dir_franges[PE_DataDirectoryIndex_EXPORT], pe.data_dir_vranges[PE_DataDirectoryIndex_EXPORT]);
+
+    T_Ok(exports.export_count == 1);
+    if (exports.export_count != 1) { continue; }
+
+    PE_ParsedExport exp = exports.exports[0];
+    T_Ok(exp.ordinal == test_cases[i].ordinal);
+    if (test_cases[i].flags & Expected_Noname) {
+      T_Ok(exp.name.size == 0);
+    } else {
+      T_Ok(str8_match(exp.name, str8_lit("foo"), 0));
+    }
+
+    String8 expected_forwarder = str8_cstring(test_cases[i].forwarder);
+    T_Ok(str8_match(exp.forwarder, expected_forwarder, 0));
+    if (expected_forwarder.size == 0) {
+      COFF_SectionHeader *target_section = coff_section_header_from_name(str8_zero(), sections, pe.section_count, str8_lit(".exptest"));
+      T_Ok(target_section != 0);
+      if (target_section) {
+        T_Ok(exp.voff == target_section->voff + test_cases[i].target_offset);
+      }
+    }
+
+    // verify short imports
+    String8 lib        = t_read_file(arena, lib_path);
+    B32     is_archive = coff_is_regular_archive(lib);
+    T_Ok(is_archive);
+
+    U64 short_import_count = 0;
+    U64 foo_import_count = 0;
+    U64 cursor = coff_regular_archive_member_iter_init(lib);
+    COFF_ArchiveMember member = {0};
+    while (coff_regular_archive_member_iter_next(lib, &cursor, &member)) {
+      if ( ! coff_is_import(member.data)) {
+        continue;
+      }
+
+      COFF_ShortImport imp = {0};
+      U64              parsed_size = coff_parse_short_import(member.data, 0, &imp);
+      T_Ok(parsed_size != 0);
+
+      short_import_count += 1;
+      if (str8_match(imp.func_name, str8_lit("foo"), 0)) {
+        foo_import_count += 1;
+        COFF_ImportType expected_type = (test_cases[i].flags & Expected_Data)
+                                       ? COFF_ImportHeader_Data
+                                       : COFF_ImportHeader_Code;
+        T_Ok(imp.machine == COFF_MachineType_X64);
+        T_Ok(imp.type == expected_type);
+        if (test_cases[i].flags & Expected_Noname) {
+          T_Ok(imp.import_by == COFF_ImportBy_Ordinal);
+          T_Ok(imp.hint_or_ordinal == test_cases[i].ordinal);
+        }
+      }
+    }
+
+    U64 expected_import_count = (test_cases[i].flags & Expected_Private) ? 0 : 1;
+    T_Ok(short_import_count == expected_import_count);
+    T_Ok(foo_import_count == expected_import_count);
+  }
+}
+
+TEST(force_missing_export)
+{
+  T_Ok(t_write_entry_obj());
+  t_invoke_linkerf("/force /dll /noentry entry.obj /export:foo");
+  T_Ok(g_last_exit_code == 0);
+  T_Ok(g_errors.size > t_find_matchf(g_errors, "Error(*): RADLINK: unresolved export symbol: foo"));
+}
+
 #if 0
 
 TEST(compressed_obj)
@@ -11136,6 +11477,31 @@ TEST(basic_librarian_test)
   PE_ParsedExport foobar = exptab.exports[0];
   T_Ok(str8_match(foobar.name, str8_lit("foobar"), 0));
 }
+
+#if OS_WINDOWS
+TEST(input_with_long_path)
+{
+  String8 cwd = t_make_file_path(arena, str8_zero());
+
+  U8 *folder      = push_array(arena, U8, 100 + 1);
+  MemorySet(folder, 'f', 100);
+
+  U8* filename = push_array(arena, U8, 100 + 1);
+  MemorySet(filename, 'f', 100);
+
+  String8 path1 = str8f(arena, "\\\\?\\%S%s", cwd, folder);
+  T_Ok(make_directory(path1));
+
+  String8 path2 = str8f(arena, "\\\\?\\%S%s\\%s", cwd, folder, folder);
+  T_Ok(make_directory(path2));
+
+  String8 obj = str8f(arena, "%S\\%s.obj", path2, filename);
+
+  T_Ok(write_data_to_file_path(obj, t_make_entry_obj(arena)));
+  t_invoke_linkerf("%S /dll /entry:entry", str8_skip(obj,4));
+  T_Ok(g_last_exit_code == 0);
+}
+#endif
 
 // TODO: linker currenlty skips over the IFC records and should instead load the .ifc; type merger also has to expand type index space with the help of IFC records
 #if 0 && OS_WINDOWS
