@@ -32,9 +32,11 @@ enum
 typedef struct RB_File RB_File;
 struct RB_File
 {
+  Arena *data_arena;
   RB_FileFormat format;
   RB_FileFormatFlags format_flags;
   String8 path;
+  String8 archive_member;
   File file;
   FileMap file_map;
   String8 data;
@@ -83,6 +85,8 @@ typedef struct RB_PublicSymbol
 typedef struct RB_Shared RB_Shared;
 struct RB_Shared
 {
+  B32 input_error;
+  B32 has_zip_input;
   RB_FileList input_files;
   RB_FileList input_files_from_format_table[RB_FileFormat_COUNT];
 };

@@ -30,8 +30,10 @@ and the API of the library without including the implementation of the library.
 
 Implementation mode:
 If you define `SINFL_IMPLEMENTATION` before including this file, it will
-compile the implementation. Make sure that you only include
-this file implementation in *one* C or C++ file to prevent collisions.
+compile the implementation. Repeated implementation includes in the same
+translation unit are guarded. Emit the implementation in only *one* C or C++
+translation unit to prevent link collisions (unity builds may reuse the
+implementation already included by dwarf).
 
 ### Benchmark
 
@@ -116,6 +118,8 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #ifndef SINFL_H_INCLUDED
 #define SINFL_H_INCLUDED
 
+#include <stddef.h> /* size_t */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -129,10 +133,12 @@ struct sinfl {
   const unsigned char *bitend;
   unsigned long long bitbuf;
   int bitcnt;
+  int error;
 
   unsigned lits[SINFL_LIT_TBL_SIZE];
   unsigned dsts[SINFL_OFF_TBL_SIZE];
 };
+
 extern size_t sinflate(void *out, size_t cap, const void *in, size_t size);
 extern size_t zsinflate(void *out, size_t cap, const void *in, size_t size);
 
@@ -142,10 +148,13 @@ extern size_t zsinflate(void *out, size_t cap, const void *in, size_t size);
 
 #endif /* SINFL_H_INCLUDED */
 
-#ifdef SINFL_IMPLEMENTATION
+#if defined(SINFL_IMPLEMENTATION) && !defined(SINFL_IMPLEMENTATION_INCLUDED)
+#define SINFL_IMPLEMENTATION_INCLUDED
 
 #include <string.h> /* memcpy, memset */
-#include <assert.h> /* assert */
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h> /* _BitScanReverse */
+#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define sinfl_likely(x)       __builtin_expect((x),1)
@@ -175,12 +184,14 @@ extern size_t zsinflate(void *out, size_t cap, const void *in, size_t size);
 
 static int
 sinfl_bsr(unsigned n) {
-#ifdef _MSC_VER
+#if defined(__GNUC__) || defined(__clang__)
+  /* Clang-cl has this builtin too; avoid intrin.h, which conflicts with
+   * cpuid.h's __cpuid macro when included later in a unity build. */
+  return 31 - __builtin_clz(n);
+#elif defined(_MSC_VER)
   unsigned long r = 0;
   _BitScanReverse(&r, n);
   return (int)r;
-#elif defined(__GNUC__) || defined(__clang__)
-  return 31 - __builtin_clz(n);
 #endif
 }
 static unsigned long long
@@ -216,6 +227,7 @@ sinfl_copy128(unsigned char **dst, unsigned char **src) {
 #endif
 static void
 sinfl_refill(struct sinfl *s) {
+  if (s->error) return;
   if (s->bitend - s->bitptr >= 8) {
     // @raysan5: original code, only those 3 lines
     s->bitbuf |= sinfl_read64(s->bitptr) << s->bitcnt;
@@ -235,19 +247,26 @@ sinfl_refill(struct sinfl *s) {
 }
 static int
 sinfl_peek(struct sinfl *s, int cnt) {
-  assert(cnt >= 0 && cnt <= 56);
-  assert(cnt <= s->bitcnt);
+  if (sinfl_unlikely(cnt < 0 || cnt > 56 || cnt > s->bitcnt)) {
+    s->error = 1;
+    return 0;
+  }
   return s->bitbuf & ((1ull << cnt) - 1);
 }
 static void
 sinfl_eat(struct sinfl *s, int cnt) {
-  assert(cnt <= s->bitcnt);
+  if (sinfl_unlikely(cnt < 0 || cnt > 56 || cnt > s->bitcnt)) {
+    s->error = 1;
+    return;
+  }
   s->bitbuf >>= cnt;
   s->bitcnt -= cnt;
 }
 static int
 sinfl__get(struct sinfl *s, int cnt) {
-  int res = sinfl_peek(s, cnt);
+  int res;
+  if (sinfl_unlikely(s->bitcnt < cnt)) sinfl_refill(s);
+  res = sinfl_peek(s, cnt);
   sinfl_eat(s, cnt);
   return res;
 }
@@ -293,9 +312,9 @@ sinfl_build_tbl(struct sinfl_gen *gen, unsigned *tbl, int tbl_bits,
   }
   return 0;
 }
-static void
+static int
 sinfl_build_subtbl(struct sinfl_gen *gen, unsigned *tbl, int tbl_bits,
-                   const int *cnt) {
+                   const int *cnt, int tbl_cap) {
   int sub_bits = 0;
   int sub_start = 0;
   int sub_prefix = -1;
@@ -311,9 +330,11 @@ sinfl_build_subtbl(struct sinfl_gen *gen, unsigned *tbl, int tbl_bits,
       sub_bits = gen->len - tbl_bits;
       used = gen->cnt;
       while (used < (1 << sub_bits)) {
+        if (tbl_bits + sub_bits == 15) return 0;
         sub_bits++;
         used = (used << 1) + cnt[tbl_bits + sub_bits];
       }
+      if ((1 << sub_bits) > tbl_cap - sub_start) return 0;
       tbl_end = sub_start + (1 << sub_bits);
       tbl[sub_prefix] = (sub_start << 16) | 0x10 | (sub_bits & 0xf);
     }
@@ -327,64 +348,96 @@ sinfl_build_subtbl(struct sinfl_gen *gen, unsigned *tbl, int tbl_bits,
       i += stride;
     } while (i < tbl_end);
     if (gen->word == (1 << gen->len)-1) {
-      return;
+      return 1;
     }
     bit = 1 << sinfl_bsr(gen->word ^ ((1 << gen->len) - 1));
     gen->word &= bit - 1;
     gen->word |= bit;
     gen->cnt--;
     while (!gen->cnt) {
+      if (gen->len == 15) return 0;
       gen->cnt = cnt[++gen->len];
     }
   }
 }
-static void
+enum sinfl_tree_type {sinfl_precode, sinfl_litcode, sinfl_distcode};
+static int
 sinfl_build(unsigned *tbl, unsigned char *lens, int tbl_bits, int maxlen,
-            int symcnt) {
-  int i, used = 0;
+            int symcnt, int tbl_cap, enum sinfl_tree_type type) {
+  int i, left = 1;
   short sort[288];
   int cnt[16] = {0}, off[16]= {0};
   struct sinfl_gen gen = {0};
   gen.sorted = sort;
   gen.len = 1;
 
-  for (i = 0; i < symcnt; ++i)
+  for (i = 0; i < symcnt; ++i) {
+    if (lens[i] > maxlen) return 0;
     cnt[lens[i]]++;
+  }
+  /* Validate before the table generators walk the counts. Complete trees
+   * guarantee those walks terminate; only one-bit singleton trees and empty
+   * distance trees are permitted to be incomplete. Zero entries are invalid. */
+  for (i = 1; i <= maxlen; ++i) {
+    left = (left << 1) - cnt[i];
+    if (left < 0) return 0;
+  }
+  if (left) {
+    unsigned entry;
+    if (cnt[0] == symcnt) {
+      if (type != sinfl_distcode) return 0;
+      memset(tbl, 0, (size_t)(1 << tbl_bits) * sizeof(tbl[0]));
+      return 1;
+    }
+    if (type == sinfl_precode || symcnt - cnt[0] != 1 || cnt[1] != 1)
+      return 0;
+    for (i = 0; !lens[i]; ++i) {}
+    entry = ((unsigned)i << 16) | 1u;
+    for (i = 0; i < (1 << tbl_bits); ++i) tbl[i] = (i & 1) ? 0 : entry;
+    return 1;
+  }
   off[1] = cnt[0];
   for (i = 1; i < maxlen; ++i) {
     off[i + 1] = off[i] + cnt[i];
-    used = (used << 1) + cnt[i];
   }
-  used = (used << 1) + cnt[i];
   for (i = 0; i < symcnt; ++i)
     gen.sorted[off[lens[i]]++] = (short)i;
   gen.sorted += off[0];
 
-  if (used < (1 << maxlen)){
-    for (i = 0; i < 1 << tbl_bits; ++i)
-      tbl[i] = (0 << 16u) | 1;
-    return;
-  }
+  /* Prefix replication may copy holes before longer codes fill them. */
+  memset(tbl, 0, (size_t)(1 << tbl_bits) * sizeof(tbl[0]));
   if (!sinfl_build_tbl(&gen, tbl, tbl_bits, cnt)){
-    sinfl_build_subtbl(&gen, tbl, tbl_bits, cnt);
+    return sinfl_build_subtbl(&gen, tbl, tbl_bits, cnt, tbl_cap);
   }
+  return 1;
 }
 static int
 sinfl_decode(struct sinfl *s, const unsigned *tbl, int bit_len) {
-  int idx = sinfl_peek(s, bit_len);
-  unsigned key = tbl[idx];
+  int idx;
+  unsigned key;
+  if (sinfl_unlikely(s->bitcnt < 15)) sinfl_refill(s);
+  if (sinfl_unlikely(s->error)) return -1;
+  /* Lookups may use zero padding at EOF, but consuming the selected code
+   * below requires all of its actual bits. Short final codes need not have
+   * bit_len bits available just to index their replicated table entries. */
+  idx = (int)(s->bitbuf & ((1u << bit_len) - 1u));
+  key = tbl[idx];
   if (key & 0x10) {
     /* sub-table lookup */
     int len = key & 0x0f;
     sinfl_eat(s, bit_len);
-    idx = sinfl_peek(s, len);
+    if (sinfl_unlikely(s->error)) return -1;
+    idx = (int)(s->bitbuf & ((1u << len) - 1u));
     key = tbl[((key >> 16) & 0xffff) + (unsigned)idx];
   }
+  if (sinfl_unlikely(!key)) s->error = 1;
   sinfl_eat(s, key & 0x0f);
+  if (sinfl_unlikely(s->error)) return -1;
   return (key >> 16) & 0x0fff;
 }
 static size_t
-sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t size) {
+sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t size,
+                 size_t maxdist) {
   static const unsigned char order[] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
   static const short dbase[30+2] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,
       257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
@@ -395,15 +448,15 @@ sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t
   static const unsigned char lbits[29+2] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,
       4,4,4,5,5,5,5,0,0,0};
 
-  const unsigned char *oe = out + cap;
-  const unsigned char *e = in + size, *o = out;
+  size_t used = 0;
   enum sinfl_states {hdr,stored,fixed,dyn,blk};
   enum sinfl_states state = hdr;
   struct sinfl s = {0};
   int last = 0;
 
+  if (!in || !size || (!out && cap)) return (size_t)-1;
   s.bitptr = in;
-  s.bitend = e;
+  s.bitend = in + size;
   while (1) {
     switch (state) {
     case hdr: {
@@ -412,8 +465,9 @@ sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t
       sinfl_refill(&s);
       last = sinfl__get(&s,1);
       type = sinfl__get(&s,2);
+      if (s.error) return (size_t)-1;
 
-      switch (type) {default: return (size_t)(out-o);
+      switch (type) {default: return (size_t)-1;
       case 0x00: state = stored; break;
       case 0x01: state = fixed; break;
       case 0x02: state = dyn; break;}
@@ -424,17 +478,21 @@ sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t
       sinfl__get(&s,s.bitcnt & 7);
       len = (unsigned short)sinfl__get(&s,16);
       nlen = (unsigned short)sinfl__get(&s,16);
+      if (s.error) return (size_t)-1;
       s.bitptr -= s.bitcnt / 8;
       s.bitbuf = s.bitcnt = 0;
 
       if ((unsigned short)len != (unsigned short)~nlen)
-        return (size_t)(out-o);
-      if (len > (e - s.bitptr))
-        return (size_t)(out-o);
+        return (size_t)-1;
+      if (len > (size_t)(s.bitend - s.bitptr) || len > cap - used)
+        return (size_t)-1;
 
-      memcpy(out, s.bitptr, (size_t)len);
-      s.bitptr += len, out += len;
-      if (last) return (size_t)(out-o);
+      if (len) {
+        memcpy(out, s.bitptr, (size_t)len);
+        s.bitptr += len, out += len;
+        used += len;
+      }
+      if (last) goto done;
       state = hdr;
     } break;
     case fixed: {
@@ -447,8 +505,9 @@ sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t
       for (n = 0; n < 32; n++) lens[288+n] = 5;
 
       /* build lit/dist tables */
-      sinfl_build(s.lits, lens, 10, 15, 288);
-      sinfl_build(s.dsts, lens + 288, 8, 15, 32);
+      if (!sinfl_build(s.lits, lens, 10, 15, 288, SINFL_LIT_TBL_SIZE, sinfl_litcode) ||
+          !sinfl_build(s.dsts, lens + 288, 8, 15, 32, SINFL_OFF_TBL_SIZE, sinfl_distcode))
+        return (size_t)-1;
       state = blk;
     } break;
     case dyn: {
@@ -461,23 +520,39 @@ sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t
       {int nlit = 257 + sinfl__get(&s,5);
       int ndist = 1 + sinfl__get(&s,5);
       int nlen = 4 + sinfl__get(&s,4);
+      if (s.error || nlit > 286) return (size_t)-1;
       for (n = 0; n < nlen; n++)
         nlens[order[n]] = (unsigned char)sinfl_get(&s,3);
-      sinfl_build(hlens, nlens, 7, 7, 19);
+      if (s.error || !sinfl_build(hlens, nlens, 7, 7, 19, SINFL_PRE_TBL_SIZE, sinfl_precode))
+        return (size_t)-1;
 
       /* decode code lengths */
       for (n = 0; n < nlit + ndist;) {
-        int sym = 0;
+        int sym = 0, value = 0;
         sinfl_refill(&s);
         sym = sinfl_decode(&s, hlens, 7);
-        switch (sym) {default: lens[n++] = (unsigned char)sym; break;
-        case 16: for (i=3+sinfl_get(&s,2);i;i--,n++) lens[n]=lens[n-1]; break;
-        case 17: for (i=3+sinfl_get(&s,3);i;i--,n++) lens[n]=0; break;
-        case 18: for (i=11+sinfl_get(&s,7);i;i--,n++) lens[n]=0; break;}
+        if (sym < 0) return (size_t)-1;
+        if (sym < 16) {
+          lens[n++] = (unsigned char)sym;
+          continue;
+        }
+        if (sym == 16) {
+          if (!n) return (size_t)-1;
+          value = lens[n - 1];
+          i = 3 + sinfl_get(&s, 2);
+        } else if (sym == 17) {
+          i = 3 + sinfl_get(&s, 3);
+        } else {
+          i = 11 + sinfl_get(&s, 7);
+        }
+        if (s.error || i > nlit + ndist - n) return (size_t)-1;
+        while (i--) lens[n++] = (unsigned char)value;
       }
       /* build lit/dist tables */
-      sinfl_build(s.lits, lens, 10, 15, nlit);
-      sinfl_build(s.dsts, lens + nlit, 8, 15, ndist);
+      if (!lens[256] ||
+          !sinfl_build(s.lits, lens, 10, 15, nlit, SINFL_LIT_TBL_SIZE, sinfl_litcode) ||
+          !sinfl_build(s.dsts, lens + nlit, 8, 15, ndist, SINFL_OFF_TBL_SIZE, sinfl_distcode))
+        return (size_t)-1;
       state = blk;}
     } break;
     case blk: {
@@ -486,41 +561,51 @@ sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t
         int sym;
         sinfl_refill(&s);
         sym = sinfl_decode(&s, s.lits, 10);
+        if (sinfl_unlikely(sym < 0)) return (size_t)-1;
         if (sym < 256) {
           /* literal */
-          if (sinfl_unlikely(out >= oe)) {
-            return (size_t)(out-o);
+          if (sinfl_unlikely(used == cap)) {
+            return (size_t)-1;
           }
           *out++ = (unsigned char)sym;
+          ++used;
           sym = sinfl_decode(&s, s.lits, 10);
+          if (sinfl_unlikely(sym < 0)) return (size_t)-1;
           if (sym < 256) {
+            if (sinfl_unlikely(used == cap)) return (size_t)-1;
             *out++ = (unsigned char)sym;
+            ++used;
             continue;
           }
         }
         if (sinfl_unlikely(sym == 256)) {
           /* end of block */
-          if (last) return (size_t)(out-o);
+          if (last) goto done;
           state = hdr;
           break;
         }
         /* match */
         if (sym >= 286) {
           /* length codes 286 and 287 must not appear in compressed data */
-          return (size_t)(out-o);
+          return (size_t)-1;
         }
         sym -= 257;
         {int len = sinfl__get(&s, lbits[sym]) + lbase[sym];
         int dsym = sinfl_decode(&s, s.dsts, 8);
-        int offs = sinfl__get(&s, dbits[dsym]) + dbase[dsym];
-        unsigned char *dst = out, *src = out - offs;
-        if (sinfl_unlikely(offs > (size_t)(out-o))) {
-          return (size_t)(out-o);
+        int offs;
+        unsigned char *dst, *src;
+        if (sinfl_unlikely(dsym < 0 || dsym >= 30)) return (size_t)-1;
+        offs = sinfl__get(&s, dbits[dsym]) + dbase[dsym];
+        if (sinfl_unlikely(s.error || (size_t)offs > used || (size_t)offs > maxdist ||
+                          (size_t)len > cap - used)) {
+          return (size_t)-1;
         }
+        dst = out, src = out - offs;
         out = out + len;
+        used += (size_t)len;
 
 #ifndef SINFL_NO_SIMD
-        if (sinfl_likely(oe - out >= 16 * 3)) {
+        if (sinfl_likely(cap - used >= 16 * 3)) {
           if (offs >= 16) {
             /* simd copy match */
             sinfl_copy128(&dst, &src);
@@ -549,7 +634,7 @@ sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t
           }
         }
 #else
-        if (sinfl_likely(oe - out >= 3 * 8 - 3)) {
+        if (sinfl_likely(cap - used >= 3 * 8 - 3)) {
           if (offs >= 8) {
             /* word copy match */
             sinfl_copy64(&dst, &src);
@@ -583,11 +668,14 @@ sinfl_decompress(unsigned char *out, size_t cap, const unsigned char *in, size_t
       }
     } break;}
   }
-  return (size_t)(out-o);
+done:
+  /* Prefetched whole bytes are still trailing input, not final-byte padding. */
+  if (s.error || s.bitptr != s.bitend || s.bitcnt >= 8) return (size_t)-1;
+  return used;
 }
 extern size_t
 sinflate(void *out, size_t cap, const void *in, size_t size) {
-  return sinfl_decompress((unsigned char*)out, cap, (const unsigned char*)in, size);
+  return sinfl_decompress((unsigned char*)out, cap, (const unsigned char*)in, size, 32768);
 }
 static unsigned
 sinfl_adler32(unsigned adler32, const unsigned char *in, size_t in_len) {
@@ -619,15 +707,21 @@ sinfl_adler32(unsigned adler32, const unsigned char *in, size_t in_len) {
 extern size_t
 zsinflate(void *out, size_t cap, const void *mem, size_t size) {
   const unsigned char *in = (const unsigned char*)mem;
-  if (size >= 6) {
+  if (in && size >= 6) {
     const unsigned char *eob = in + size - 4;
-    size_t n = sinfl_decompress((unsigned char*)out, cap, in + 2u, size);
-    unsigned a = sinfl_adler32(1u, (unsigned char*)out, n);
-    unsigned h = eob[0] << 24 | eob[1] << 16 | eob[2] << 8 | eob[3] << 0;
-    return a == h ? n : -1;
+    size_t n;
+    unsigned a, h;
+    if ((in[0] & 15) != 8 || (in[0] >> 4) > 7 || (((unsigned)in[0] << 8) | in[1]) % 31 || (in[1] & 32))
+      return (size_t)-1;
+    n = sinfl_decompress((unsigned char*)out, cap, in + 2, size - 6,
+                        (size_t)1 << (8 + (in[0] >> 4)));
+    if (n == (size_t)-1) return n;
+    a = sinfl_adler32(1u, (const unsigned char*)out, n);
+    h = (unsigned)eob[0] << 24 | (unsigned)eob[1] << 16 |
+        (unsigned)eob[2] << 8 | (unsigned)eob[3];
+    return a == h ? n : (size_t)-1;
   } else {
-    return -1;
+    return (size_t)-1;
   }
 }
 #endif
-

@@ -22,6 +22,7 @@ dw_is_dwarf_present_from_elf_bin(String8 data, ELF_Bin *bin)
 
 #define SINFL_IMPLEMENTATION
 #include "third_party/sinfl/sinfl.h"
+#undef SINFL_IMPLEMENTATION
 
 internal DW_Raw
 dw_raw_from_elf_bin(Arena *arena, String8 data, ELF_Bin *bin)
@@ -77,8 +78,13 @@ dw_raw_from_elf_bin(Arena *arena, String8 data, ELF_Bin *bin)
           }break;
           case ELF_CompressType_ZLib:
           {
-            U8 *section_data_uncompressed_buffer = push_array_no_zero_aligned(arena, U8, chdr64.ch_size, chdr64.ch_addr_align);
-            U64 section_data_uncompressed_size = zsinflate(section_data_uncompressed_buffer, chdr64.ch_size, section_data__compressed_contents.str, section_data__compressed_contents.size);
+            U8  *section_data_uncompressed_buffer = push_array_no_zero_aligned(arena, U8, chdr64.ch_size, chdr64.ch_addr_align);
+            U64  section_data_uncompressed_size   = zsinflate(section_data_uncompressed_buffer, chdr64.ch_size, section_data__compressed_contents.str, section_data__compressed_contents.size);
+            if(section_data_uncompressed_size == (size_t)-1 || section_data_uncompressed_size != chdr64.ch_size)
+            {
+              log_user_errorf("Invalid compressed DWARF section: %S\n", section_name);
+              goto exit;
+            }
             section_data__uncompressed = str8(section_data_uncompressed_buffer, section_data_uncompressed_size);
           }break;
           case ELF_CompressType_ZStd:
@@ -99,5 +105,6 @@ dw_raw_from_elf_bin(Arena *arena, String8 data, ELF_Bin *bin)
     d->name   = push_str8_copy(arena, section_name);
     d->data   = section_data__uncompressed;
   }
+  exit:;
   return result;
 }

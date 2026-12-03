@@ -108,7 +108,7 @@ update_crc32(U32 crc, U8 *ptr, U64 size)
 #endif
 
   crc = ~crc;
-  for (U32 i = 0; i < size; ++i) {
+  for EachIndex(i, size) {
     crc = (crc >> 8) ^ crc_table[(ptr[i] ^ crc) & 0xff];
   }
 

@@ -7,6 +7,76 @@
 #include "radbin/generated/radbin.meta.c"
 
 ////////////////////////////////
+// dSYM ZIP Inputs
+
+internal ZIP_Entry *
+rb_find_dwarf_input_in_dsym_zip(ZIP_Archive *zip, String8 *error)
+{
+  ZIP_Entry *result          = 0;
+  String8    bundle_marker   = s(".dSYM/Contents/Resources/DWARF/");
+  String8    contents_marker = s("Contents/Resources/DWARF/");
+  for EachIndex(idx, zip->count) {
+    ZIP_Entry *entry = &zip->entries[idx];
+    String8    name  = entry->name;
+    if (str8_match(str8_prefix(name, 9), s("__MACOSX/"), 0) || str8_find_needle(name, 0, s("/__MACOSX/"), 0) < name.size) {
+      continue;
+    }
+
+    U64     marker = str8_find_needle(name, 0, bundle_marker, 0);
+    String8 leaf   = {0};
+    if (marker < name.size) {
+      leaf = str8_skip(name, marker + bundle_marker.size);
+    }
+    // also accept an archive made from inside the dSYM bundle
+    else if (str8_match(str8_prefix(name, contents_marker.size), contents_marker, 0)) {
+      leaf = str8_skip(name, contents_marker.size);
+    }
+
+    // no matching DWARF directory, or the entry names the directory itself
+    if (leaf.size == 0) { continue; }
+
+    // DWARF image must be a direct child, not a subdirectory or nested file
+    if (str8_find_needle(leaf, 0, s("/"), StringMatchFlag_SlashInsensitive) < leaf.size) { continue; }
+
+    // AppleDouble entries contain resource forks/metadata, not the image bytes
+    if (str8_match(str8_prefix(leaf, 2), s("._"), 0)) {
+      continue;
+    }
+
+    // finder may include its directory-view metadata in the archive
+    if (str8_match(leaf, s(".DS_Store"), 0)) {
+      continue;
+    }
+
+    // current-directory component does not identify a DWARF file
+    if (str8_match(leaf, s("."), 0)) { continue; }
+
+    // parent-directory component does not identify a DWARF file either
+    if (str8_match(leaf, s(".."), 0)) { continue; }
+
+    for EachIndex(ch, leaf.size) {
+      if (leaf.str[ch] < 0x20 || leaf.str[ch] == 0x7f) {
+        *error = s("Invalid DWARF member filename in dSYM ZIP");
+        return 0;
+      }
+    }
+
+    if (result != 0) {
+      *error = s("Multiple DWARF files in dSYM ZIP; provide one dSYM per input");
+      return 0;
+    }
+
+    result = entry;
+  }
+
+  if (result == 0) {
+    *error = s("No DWARF file found in dSYM ZIP");
+  }
+
+  return result;
+}
+
+////////////////////////////////
 // Breakpad File Paths
 
 internal String8
@@ -521,7 +591,7 @@ rb_thread_entry_point(void *p)
   {
     String8 working_directory = get_current_path(arena);
     String8List input_file_path_tasks = str8_list_copy(arena, &cmdline->inputs);
-    for(String8Node *n = input_file_path_tasks.first; n != 0; n = n->next)
+    for EachNode(n, String8Node, input_file_path_tasks.first)
     {
       //////////////////////////
       //- rjf: possibly relative -> absolute path
@@ -535,12 +605,15 @@ rb_thread_entry_point(void *p)
         }
       }
       
+      B32 is_dsym_zip = str8_matchi(str8_postfix(input_file_path, 9), s(".dSYM.zip"));
+      rb_shared->has_zip_input |= is_dsym_zip;
+      
       //////////////////////////
       //- rjf: do thin analysis of file
       //
       RB_FileFormat file_format = RB_FileFormat_Null;
       RB_FileFormatFlags file_format_flags = 0;
-      ProfScope("do thin analysis of file")
+      if( ! is_dsym_zip) ProfScope("do thin analysis of file")
       {
         File file = file_open(AccessFlag_Read|AccessFlag_ShareRead, input_file_path);
         FileProperties props = properties_from_file(file);
@@ -738,7 +811,11 @@ rb_thread_entry_point(void *p)
       //////////////////////////
       //- rjf: log file recognition
       //
-      if(file_format != RB_FileFormat_Null)
+      if(is_dsym_zip)
+      {
+        log_infof("%S recognized as dSYM ZIP\n", n->string);
+      }
+      else if(file_format != RB_FileFormat_Null)
       {
         log_infof("%S recognized as %S\n", n->string, rb_file_format_display_name_table[file_format]);
       }
@@ -750,10 +827,12 @@ rb_thread_entry_point(void *p)
       //////////////////////////
       //- rjf: load recognized files
       //
-      File file = {0};
-      FileMap file_map = {0};
-      String8 file_data = {0};
-      if(file_format != RB_FileFormat_Null) ProfScope("load recognized file")
+      File     file          = {0};
+      FileMap  file_map      = {0};
+      String8  file_data     = {0};
+      String8 archive_member = {0};
+      Arena   *data_arena    = 0;
+      if(file_format != RB_FileFormat_Null || is_dsym_zip) ProfScope("load recognized file")
       {
         file = file_open(AccessFlag_ShareRead|AccessFlag_Read, input_file_path);
         file_map = file_map_open(AccessFlag_Read, file);
@@ -763,6 +842,56 @@ rb_thread_entry_point(void *p)
         {
           file_data = str8((U8 *)base, props.size);
         }
+      }
+
+      if (is_dsym_zip) ProfScope("extract DWARF from dSYM ZIP") {
+        Temp scratch = scratch_begin(&arena, 1);
+
+        ZIP_Archive  zip   = zip_archive_from_data(scratch.arena, file_data);
+        String8      error = zip.error;
+        ZIP_Entry   *entry = zip.valid ? rb_find_dwarf_input_in_dsym_zip(&zip, &error) : 0;
+        if (entry) {
+          data_arena = arena_alloc();
+
+          ZIP_Extract extracted = zip_extract(data_arena, file_data, entry);
+          error = extracted.error;
+          if (extracted.valid) {
+            MACHO_Bin bin = macho_bin_from_data(scratch.arena, extracted.data);
+            if      ( ! bin.valid)       { error = bin.error; }
+            else if (bin.file_type != 9) { error = s("DWARF member is not a Mach-O dSYM image"); }
+            else {
+              archive_member = str8_copy(arena, entry->name);
+              file_format    = RB_FileFormat_Macho;
+            }
+          }
+
+          if (file_format == RB_FileFormat_Macho) {
+            if (file_data.str != 0) {
+              file_map_view_close(file_map, file_data.str, r1u64(0, file_data.size));
+            }
+            file_data = extracted.data;
+          }
+        }
+
+        if (file_format != RB_FileFormat_Macho) {
+          log_user_errorf("%S: %S\n", input_file_path, error);
+          rb_shared->input_error = 1;
+          if (file_data.str) {
+            file_map_view_close(file_map, file_data.str, r1u64(0, file_data.size));
+          }
+          if (data_arena) {
+            arena_release(data_arena);
+          }
+        }
+
+        file_map_close(file_map);
+        file_close(file);
+        file_map = (FileMap){0};
+        file = (File){0};
+
+        scratch_end(scratch);
+
+        if (file_format != RB_FileFormat_Macho) { continue; }
       }
       
       //////////////////////////
@@ -919,12 +1048,14 @@ rb_thread_entry_point(void *p)
       //
       {
         RB_File *f = push_array(arena, RB_File, 1);
-        f->format       = file_format;
-        f->format_flags = file_format_flags;
-        f->path         = input_file_path;
-        f->file         = file;
-        f->file_map     = file_map;
-        f->data         = file_data;
+        f->format         = file_format;
+        f->format_flags   = file_format_flags;
+        f->path           = input_file_path;
+        f->archive_member = archive_member;
+        f->data_arena     = data_arena;
+        f->file           = file;
+        f->file_map       = file_map;
+        f->data           = file_data;
         RB_FileNode *file_n = push_array(arena, RB_FileNode, 1);
         file_n->v = f;
         SLLQueuePush(rb_shared->input_files.first, rb_shared->input_files.last, file_n);
@@ -1042,8 +1173,8 @@ rb_thread_entry_point(void *p)
   //- rjf: perform operation based on output kind
   //
   String8List output_blobs = {0};
-  B32 output_valid = output_kind != OutputKind_Breakpad;
-  switch(output_kind)
+  B32 output_valid = !rb_shared->input_error && output_kind != OutputKind_Breakpad;
+  if( ! rb_shared->input_error) switch(output_kind)
   {
     ////////////////////////////
     //- rjf: no output kind -> nothing to do. output help information to user
@@ -1149,7 +1280,9 @@ rb_thread_entry_point(void *p)
         {
           fprintf(stderr, "All input files specified on the command line will be dumped. The following\n");
           fprintf(stderr, "formats are currently supported: PE, COFF, RDI, ELF, and thin 64-bit Mach-O\n\n");
-          fprintf(stderr, "Pass the DWARF input file for a dSYM bundle.\n\n");
+          fprintf(stderr, "Pass the DWARF input file for a dSYM bundle, or a .dSYM.zip archive.\n");
+          fprintf(stderr, "ZIP/ZIP64 Stored and Deflate archives are read in memory; exactly one\n");
+          fprintf(stderr, "DWARF member is required. Fat Mach-O inputs are unsupported.\n\n");
           fprintf(stderr, "--breakpad_strip_path_prefix:<path>\n");
           fprintf(stderr, "  Match a directory prefix case-insensitively, ignoring slash direction,\n");
           fprintf(stderr, "  then remove it without changing the remaining path.\n");
@@ -1545,7 +1678,8 @@ rb_thread_entry_point(void *p)
                          (convert_params.raw.sec[DW_SectionKind_Info].data.size != 0 && convert_params.raw.sec[DW_SectionKind_Abbrev].data.size != 0));
 
             if (supported) {
-              convert_params.exe_name        = exe_file->path;
+              String8 image_name = exe_file->archive_member.size != 0 ? str8_skip_last_slash(exe_file->archive_member) : exe_file->path;
+              convert_params.exe_name        = image_name;
               convert_params.exe_data        = exe_file->data;
               convert_params.arch            = dbg_bin.arch;
               convert_params.base_vaddr      = dbg_bin.base_vaddr;
@@ -1557,10 +1691,10 @@ rb_thread_entry_point(void *p)
               convert_params.single_symbol_name = breakpad_subset;
               breakpad_exe_kind    = ExecutableImageKind_Macho;
               breakpad_base_vaddr  = convert_params.base_vaddr;
-              breakpad_exe_name    = exe_file->path;
+              breakpad_exe_name    = image_name;
               breakpad_exe_data    = exe_file->data;
               breakpad_dbg_data    = dbg_file->data;
-              breakpad_module_name = exe_file->path;
+              breakpad_module_name = image_name;
             }
           }
 
@@ -1697,7 +1831,12 @@ rb_thread_entry_point(void *p)
         if(output_path__noext.size == 0) { output_path__noext = str8_chop_last_dot(rb_file_list_first(&input_files_from_format_table[RB_FileFormat_PE])->path); }
         if(output_path__noext.size == 0) { output_path__noext = str8_chop_last_dot(rb_file_list_first(&input_files_from_format_table[RB_FileFormat_ELF64])->path); }
         if(output_path__noext.size == 0) { output_path__noext = str8_chop_last_dot(rb_file_list_first(&input_files_from_format_table[RB_FileFormat_ELF32])->path); }
-        if(output_path__noext.size == 0) { output_path__noext = str8_chop_last_dot(rb_file_list_first(&input_files_from_format_table[RB_FileFormat_Macho])->path); }
+        if(output_path__noext.size == 0)
+        {
+          RB_File *macho_file = rb_file_list_first(&input_files_from_format_table[RB_FileFormat_Macho]);
+          output_path__noext = str8_chop_last_dot(macho_file->path);
+          if(macho_file->archive_member.size != 0) { output_path__noext = str8_chop_last_dot(output_path__noext); }
+        }
         if(output_path__noext.size == 0) { output_path__noext = str8_chop_last_dot(rb_file_list_first(&input_files_from_format_table[RB_FileFormat_RDI])->path); }
         switch(output_kind)
         {
@@ -2488,6 +2627,17 @@ rb_thread_entry_point(void *p)
     arena_release(bake_arena);
     bake_arena = 0;
   }
+  if(lane_idx() == 0)
+  {
+    for EachNode(n, RB_FileNode, input_files.first)
+    {
+      if(n->v->data_arena != 0)
+      {
+        arena_release(n->v->data_arena);
+        n->v->data_arena = 0;
+      }
+    }
+  }
   
   //////////////////////////////
   //- rjf: write info & errors
@@ -2513,6 +2663,6 @@ rb_thread_entry_point(void *p)
     }
 
     // DO NOT return success exit code when output file write failed!
-    if(output_write_failed) { exit(1); }
+    if(output_write_failed || rb_shared->input_error || (rb_shared->has_zip_input && !output_valid)) { exit(1); }
   }
 }
