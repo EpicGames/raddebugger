@@ -632,13 +632,26 @@ typedef enum ExecutableImageKind
 }
 ExecutableImageKind;
 
+#define Arch_XList  \
+  X(Null,  "Null")  \
+  X(x64,   "x64")   \
+  X(x86,   "x86")   \
+  X(arm64, "arm64") \
+  X(arm32, "arm32")
+
+#define ArchAlias_XList \
+  X(x64,   "x86_64")    \
+  X(x64,   "amd64")     \
+  X(x86,   "i386")      \
+  X(x86,   "i686")      \
+  X(arm64, "aarch64")   \
+  X(arm32, "arm")
+
 typedef enum Arch
 {
-  Arch_Null,
-  Arch_x64,
-  Arch_x86,
-  Arch_arm64,
-  Arch_arm32,
+#define X(name, string) Arch_##name,
+  Arch_XList
+#undef X
   Arch_COUNT,
 }
 Arch;

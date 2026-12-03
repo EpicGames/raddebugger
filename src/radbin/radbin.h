@@ -39,8 +39,17 @@ struct RB_File
   String8 archive_member;
   File file;
   FileMap file_map;
+  String8 mapped_data;
   String8 data;
 };
+
+typedef struct RB_InputImage
+{
+  B32     valid;
+  String8 error;
+  Arch    arch;
+  String8 data;
+} RB_InputImage;
 
 typedef struct RB_FileNode RB_FileNode;
 struct RB_FileNode
@@ -87,6 +96,8 @@ struct RB_Shared
 {
   B32 input_error;
   B32 has_zip_input;
+  Arch arch_hint;
+  B32 arch_hint_is_explicit;
   RB_FileList input_files;
   RB_FileList input_files_from_format_table[RB_FileFormat_COUNT];
 };

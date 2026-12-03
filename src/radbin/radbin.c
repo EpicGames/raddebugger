@@ -122,6 +122,103 @@ rb_breakpad_debug_id_from_guid_age(Arena *arena, Guid guid, U32 age)
                guid.data4[4], guid.data4[5], guid.data4[6], guid.data4[7], age);
 }
 
+////////////////////////////////
+// Input Architecture Selection
+
+internal RB_InputImage
+rb_input_image_from_data(Arena *arena, RB_FileFormat format, String8 data, Arch arch_hint, B32 arch_hint_is_explicit)
+{
+  Temp scratch = scratch_begin(&arena, 1);
+
+  RB_InputImage result = {.data = data};
+  Arch required_arch = arch_hint_is_explicit ? arch_hint : Arch_Null;
+
+  if (format == RB_FileFormat_Macho) {
+    B32 is_fat = data.size >= sizeof(U32) && macho_is_fat_magic(memory_read32(data.str));
+    MACHO_Slice slice = macho_slice_from_data(scratch.arena, data, is_fat ? arch_hint : required_arch);
+    result.error = slice.error;
+    result.arch = slice.arch;
+    if (slice.valid) { result.data = slice.data; }
+  } else if (arch_hint_is_explicit) {
+    switch (format) {
+    case RB_FileFormat_PE: {
+      PE_BinInfo bin = pe_bin_info_from_data(scratch.arena, data);
+      result.arch = bin.arch;
+    } break;
+    case RB_FileFormat_ELF32:
+    case RB_FileFormat_ELF64: {
+      ELF_Bin bin = elf_bin_from_data(scratch.arena, data);
+      result.arch = arch_from_elf_machine(bin.hdr.e_machine);
+    } break;
+    case RB_FileFormat_COFF_OBJ:
+    case RB_FileFormat_COFF_BigOBJ: {
+      COFF_FileHeaderInfo bin = coff_file_header_info_from_data(data);
+      result.arch = arch_from_coff_machine(bin.machine);
+    } break;
+    case RB_FileFormat_PDB: {
+      MSF_RawStreamTable *streams = msf_raw_stream_table_from_data(scratch.arena, data);
+      result.arch = rb_pdb_arch_from_stream_table(scratch.arena, data, streams);
+    } break;
+    case RB_FileFormat_RDI: {
+      RDI_Parsed      rdi    = {0};
+      RDI_ParseStatus status = rdi_parse(data.str, data.size, &rdi);
+      if (status == RDI_ParseStatus_Good && rdi_has_compressed_sections(&rdi)) {
+        U64  size    = rdi_decompressed_size_from_parsed(&rdi);
+        U8  *decoded = size != 0 ? push_array_no_zero(scratch.arena, U8, size) : 0;
+        status = rdi_decompress_parsed(decoded, size, &rdi);
+        if (status == RDI_ParseStatus_Good) {
+          status = rdi_parse(decoded, size, &rdi);
+        }
+      }
+
+      if (status == RDI_ParseStatus_Good) {
+        RDI_TopLevelInfo *info = rdi_element_from_name_idx(&rdi, TopLevelInfo, 0);
+        result.arch = arch_from_rdi_arch(info->arch);
+      } else {
+        result.error = s("Cannot read RDI architecture");
+      }
+    } break;
+    default: {
+      result.error = s("Architecture selection is not supported for this input format");
+    } break;
+    }
+  }
+
+  if (result.error.size == 0 && required_arch != Arch_Null) {
+    if (result.arch == Arch_Null) {
+      result.error = s("Cannot determine the input architecture for --arch");
+    } else if (result.arch != arch_hint) {
+      result.error = str8f(arena, "Input architecture %S does not match --arch:%S", string_from_arch(result.arch), string_from_arch(arch_hint));
+    }
+  }
+  result.valid = result.error.size == 0;
+
+  scratch_end(scratch);
+  return result;
+}
+
+internal void
+rb_release_input_file(RB_File *file)
+{
+  if (file->data_arena) {
+    arena_release(file->data_arena);
+  }  
+  if (file->mapped_data.str) {
+    file_map_view_close(file->file_map, file->mapped_data.str, r1u64(0, file->mapped_data.size));
+  }
+  if ( ! MemoryIsZeroStruct(&file->file_map)) {
+    file_map_close(file->file_map);
+  }
+  if ( ! MemoryIsZeroStruct(&file->file)) {
+    file_close(file->file);
+  }
+  file->data_arena  = 0;
+  file->mapped_data = str8_zero();
+  file->data        = str8_zero();
+  file->file_map    = (FileMap){0};
+  file->file        = (File){0};
+}
+
 internal B32
 rb_breakpad_elf_text_identifier(String8 data, ELF_Bin *bin, U8 identifier[16])
 {
@@ -581,13 +678,24 @@ rb_thread_entry_point(void *p)
   if(lane_idx() == 0)
   {
     rb_shared = push_array(arena, RB_Shared, 1);
+    rb_shared->arch_hint = Arch_CURRENT;
+    rb_shared->arch_hint_is_explicit = cmd_line_has_flag(cmdline, s("arch"));
+    if(rb_shared->arch_hint_is_explicit)
+    {
+      rb_shared->arch_hint = arch_from_string(cmd_line_string(cmdline, s("arch")));
+      if(rb_shared->arch_hint == Arch_Null)
+      {
+        log_user_errorf("--arch requires one architecture: x64 (x86_64/amd64), x86 (i386/i686), arm64 (aarch64), or arm32 (arm).\n");
+        rb_shared->input_error = 1;
+      }
+    }
   }
   lane_sync();
   
   //////////////////////////////
   //- rjf: analyze & load command line input files
   //
-  ProfScope("analyze & load command line input files") if(lane_idx() == 0)
+  ProfScope("analyze & load command line input files") if(lane_idx() == 0 && ! rb_shared->input_error)
   {
     String8 working_directory = get_current_path(arena);
     String8List input_file_path_tasks = str8_list_copy(arena, &cmdline->inputs);
@@ -844,55 +952,53 @@ rb_thread_entry_point(void *p)
         }
       }
 
+      String8 mapped_data = file_data;
       if (is_dsym_zip) ProfScope("extract DWARF from dSYM ZIP") {
         Temp scratch = scratch_begin(&arena, 1);
 
         ZIP_Archive  zip   = zip_archive_from_data(scratch.arena, file_data);
         String8      error = zip.error;
         ZIP_Entry   *entry = zip.valid ? rb_find_dwarf_input_in_dsym_zip(&zip, &error) : 0;
+        ZIP_Extract extracted = {0};
         if (entry) {
           data_arena = arena_alloc();
 
-          ZIP_Extract extracted = zip_extract(data_arena, file_data, entry);
+          extracted = zip_extract(data_arena, file_data, entry);
           error = extracted.error;
           if (extracted.valid) {
-            MACHO_Bin bin = macho_bin_from_data(scratch.arena, extracted.data);
-            if      ( ! bin.valid)       { error = bin.error; }
-            else if (bin.file_type != 9) { error = s("DWARF member is not a Mach-O dSYM image"); }
-            else {
-              archive_member = str8_copy(arena, entry->name);
-              file_format    = RB_FileFormat_Macho;
-            }
-          }
-
-          if (file_format == RB_FileFormat_Macho) {
-            if (file_data.str != 0) {
-              file_map_view_close(file_map, file_data.str, r1u64(0, file_data.size));
-            }
-            file_data = extracted.data;
+            archive_member = str8_copy(arena, entry->name);
+            file_format    = RB_FileFormat_Macho;
           }
         }
 
-        if (file_format != RB_FileFormat_Macho) {
-          log_user_errorf("%S: %S\n", input_file_path, error);
-          rb_shared->input_error = 1;
-          if (file_data.str) {
-            file_map_view_close(file_map, file_data.str, r1u64(0, file_data.size));
-          }
-          if (data_arena) {
-            arena_release(data_arena);
-          }
-        }
-
-        file_map_close(file_map);
-        file_close(file);
+        // the ZIP mapping is independent of the inflated image and its slice
+        RB_File archive = {.file = file, .file_map = file_map, .mapped_data = mapped_data};
+        rb_release_input_file(&archive);
+        mapped_data = str8_zero();
         file_map = (FileMap){0};
         file = (File){0};
 
+        if (!extracted.valid) {
+          log_user_errorf("%S: %S\n", input_file_path, error);
+          rb_shared->input_error = 1;
+          if (data_arena) { arena_release(data_arena); }
+          scratch_end(scratch);
+          continue;
+        }
+        file_data = extracted.data;
         scratch_end(scratch);
-
-        if (file_format != RB_FileFormat_Macho) { continue; }
       }
+
+      RB_InputImage image = rb_input_image_from_data(arena, file_format, file_data, rb_shared->arch_hint, rb_shared->arch_hint_is_explicit);
+      if(!image.valid)
+      {
+        log_user_errorf("%S: %S\n", input_file_path, image.error);
+        rb_shared->input_error = 1;
+        RB_File input = {.data_arena = data_arena, .file = file, .file_map = file_map, .mapped_data = mapped_data};
+        rb_release_input_file(&input);
+        continue;
+      }
+      file_data = image.data;
       
       //////////////////////////
       //- rjf: PE format => generate new implicit path tasks for PDBs
@@ -1011,6 +1117,10 @@ rb_thread_entry_point(void *p)
         MACHO_Bin bin = macho_bin_from_data(scratch.arena, file_data);
         if ( ! bin.valid) {
           log_user_errorf("%S: %S\n", input_file_path, bin.error);
+          rb_shared->input_error = 1;
+        } else if (is_dsym_zip && bin.file_type != MACHO_FileType_DSYM) {
+          log_user_errorf("%S: DWARF member is not a Mach-O dSYM image\n", input_file_path);
+          rb_shared->input_error = 1;
         } else {
           DW_Raw raw = rb_dw_raw_from_macho_bin(file_data, &bin);
           if (raw.sec[DW_SectionKind_Info].data.size != 0 && raw.sec[DW_SectionKind_Abbrev].data.size != 0) {
@@ -1055,6 +1165,7 @@ rb_thread_entry_point(void *p)
         f->data_arena     = data_arena;
         f->file           = file;
         f->file_map       = file_map;
+        f->mapped_data    = mapped_data;
         f->data           = file_data;
         RB_FileNode *file_n = push_array(arena, RB_FileNode, 1);
         file_n->v = f;
@@ -1228,6 +1339,12 @@ rb_thread_entry_point(void *p)
       fprintf(stderr, "                 textual contents, the utility will write to `stdout`. If\n");
       fprintf(stderr, "                 converting to another format, the utility will form a path by\n");
       fprintf(stderr, "                 changing the extension of input files accordingly.\n\n");
+
+      fprintf(stderr, "--arch:<name>    Architecture hint for all inputs and their debug companions.\n");
+      fprintf(stderr, "                 Names: x64 (x86_64/amd64), x86 (i386/i686), arm64 (aarch64),\n");
+      fprintf(stderr, "                 arm32 (arm). Defaults to the host architecture for multi-image\n");
+      fprintf(stderr, "                 selection; exactly one matching slice must exist. Thin inputs\n");
+      fprintf(stderr, "                 keep their architecture unless an explicit hint requires a match.\n\n");
       
       fprintf(stderr, "--deterministic  Turns off all sources of non-determinism in generated output,\n");
       fprintf(stderr, "                 like build names, versions, and dates.\n\n");
@@ -1279,10 +1396,11 @@ rb_thread_entry_point(void *p)
         case OutputKind_Breakpad:
         {
           fprintf(stderr, "All input files specified on the command line will be dumped. The following\n");
-          fprintf(stderr, "formats are currently supported: PE, COFF, RDI, ELF, and thin 64-bit Mach-O\n\n");
+          fprintf(stderr, "formats are currently supported: PE, COFF, RDI, ELF, and x64/ARM64 Mach-O.\n\n");
           fprintf(stderr, "Pass the DWARF input file for a dSYM bundle, or a .dSYM.zip archive.\n");
           fprintf(stderr, "ZIP/ZIP64 Stored and Deflate archives are read in memory; exactly one\n");
-          fprintf(stderr, "DWARF member is required. Fat Mach-O inputs are unsupported.\n\n");
+          fprintf(stderr, "DWARF member is required. Use the global --arch:<name> option to select\n");
+          fprintf(stderr, "a unique slice in a fat Mach-O input (including zipped dSYMs).\n\n");
           fprintf(stderr, "--breakpad_strip_path_prefix:<path>\n");
           fprintf(stderr, "  Match a directory prefix case-insensitively, ignoring slash direction,\n");
           fprintf(stderr, "  then remove it without changing the remaining path.\n");
@@ -1642,7 +1760,7 @@ rb_thread_entry_point(void *p)
               continue;
             }
 
-            if (bin.file_type == 10) { // MH_DSYM
+            if (bin.file_type == MACHO_FileType_DSYM) {
               if (dbg_file != 0) { supported = 0; }
               dbg_file = n->v;
               dbg_bin  = bin;
@@ -2631,11 +2749,7 @@ rb_thread_entry_point(void *p)
   {
     for EachNode(n, RB_FileNode, input_files.first)
     {
-      if(n->v->data_arena != 0)
-      {
-        arena_release(n->v->data_arena);
-        n->v->data_arena = 0;
-      }
+      rb_release_input_file(n->v);
     }
   }
   

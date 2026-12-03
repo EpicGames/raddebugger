@@ -372,6 +372,7 @@ internal String8 string_from_dimension(Dimension dimension);
 internal String8 string_from_side(Side side);
 internal String8 string_from_operating_system(OperatingSystem os);
 internal String8 string_from_arch(Arch arch);
+internal Arch arch_from_string(String8 string);
 internal String8 string_from_week_day(WeekDay week_day);
 internal String8 string_from_month(Month month);
 internal String8 string_from_date_time(Arena *arena, DateTime *date_time);

@@ -2333,14 +2333,24 @@ string_from_arch(Arch arch)
   String8 result = {0};
   switch(arch)
   {
-    case Arch_Null:  {result = str8_lit("Null");}break;
-    case Arch_x64:   {result = str8_lit("x64");}break;
-    case Arch_x86:   {result = str8_lit("x86");}break;
-    case Arch_arm64: {result = str8_lit("arm64");}break;
-    case Arch_arm32: {result = str8_lit("arm32");}break;
+#define X(name, string) case Arch_##name: {result = str8_lit(string);}break;
+    Arch_XList
+#undef X
     case Arch_COUNT:
     {result = str8_lit("Invalid");}break;
   }
+  return result;
+}
+
+internal Arch
+arch_from_string(String8 string)
+{
+  Arch result = Arch_Null;
+  if(0) {}
+#define X(name, spelling) else if(str8_matchi(string, str8_lit(spelling))) {result = Arch_##name;}
+  Arch_XList
+  ArchAlias_XList
+#undef X
   return result;
 }
 

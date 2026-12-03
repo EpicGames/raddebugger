@@ -40,13 +40,198 @@ internal B32
 macho_is_magic(U32 magic)
 {
   switch(magic) {
-  case 0xfeedfaceu: case 0xcefaedfeu: // thin 32
-  case 0xfeedfacfu: case 0xcffaedfeu: // thin 64
-  case 0xcafebabeu: case 0xbebafecau: // fat 32
-  case 0xcafebabfu: case 0xbfbafecau: // fat 64
+  case MACHO_Magic_32:    case MACHO_Magic_32Swap:
+  case MACHO_Magic_64:    case MACHO_Magic_64Swap:
+  case MACHO_Magic_Fat32: case MACHO_Magic_Fat32Swap:
+  case MACHO_Magic_Fat64: case MACHO_Magic_Fat64Swap:
     return 1;
   }
   return 0;
+}
+
+internal Arch
+arch_from_macho_cpu_type(U32 cpu_type)
+{
+  Arch result = Arch_Null;
+  switch (cpu_type) {
+  case MACHO_CPUType_X86:   result = Arch_x86;   break;
+  case MACHO_CPUType_X64:   result = Arch_x64;   break;
+  case MACHO_CPUType_ARM:   result = Arch_arm32; break;
+  case MACHO_CPUType_ARM64: result = Arch_arm64; break;
+  }
+  return result;
+}
+
+internal B32
+macho_is_fat_magic(U32 magic)
+{
+  B32 result = (magic == MACHO_Magic_Fat32 || magic == MACHO_Magic_Fat32Swap ||
+                magic == MACHO_Magic_Fat64 || magic == MACHO_Magic_Fat64Swap);
+  return result;
+}
+
+internal MACHO_Slice
+macho_slice_from_data(Arena *arena, String8 data, Arch arch_hint)
+{
+  MACHO_Slice     result   = {0};
+  Temp            scratch  = scratch_begin(&arena, 1);
+  Rng1U64         selected = rng_1u64(0, data.size);
+  MACHO_FatArch64 metadata = {0};
+  B32             is_fat   = 0;
+
+  if (arch_hint != Arch_Null && arch_hint != Arch_x64 && arch_hint != Arch_arm64) {
+    result.error = s("Unsupported Mach-O architecture (expected x86_64 or ARM64)");
+    goto exit;
+  }
+  if (data.size < sizeof(U32)) {
+    result.error = s("Truncated Mach-O magic");
+    goto exit;
+  }
+
+  U32 magic = memory_read32(data.str);
+  is_fat = macho_is_fat_magic(magic);
+  if (is_fat) {
+    MACHO_FatHeader header;
+    U64             cursor     = 0;
+    B32             swap       = magic == MACHO_Magic_Fat32Swap || magic == MACHO_Magic_Fat64Swap;
+    B32             fat64      = magic == MACHO_Magic_Fat64 || magic == MACHO_Magic_Fat64Swap;
+    U64             entry_size = fat64 ? sizeof(MACHO_FatArch64) : sizeof(MACHO_FatArch32);
+    U64             matches    = 0;
+
+    result.error = s("Truncated Mach-O fat header");
+    TryRead(str8_deserial_read_struct(data, cursor, &header), cursor, exit);
+    U64 count = swap ? bswap_u32(header.arch_count) : header.arch_count;
+    // Division bounds the table before multiplication, allocation or entry reads.
+    if (count == 0 || count > (data.size - cursor)/entry_size) {
+      result.error = s("Invalid Mach-O fat architecture table count or range");
+      goto exit;
+    }
+    U64      table_end = cursor + count*entry_size;
+    Rng1U64 *ranges    = push_array_no_zero(scratch.arena, Rng1U64, count);
+    Rng1U64 *sorted    = push_array_no_zero(scratch.arena, Rng1U64, count);
+
+    for (U64 idx = 0; idx < count; idx += 1) {
+      MACHO_FatArch64 entry = {0};
+      result.error = s("Truncated Mach-O fat architecture entry");
+      if (fat64) {
+        TryRead(str8_deserial_read_struct(data, cursor, &entry), cursor, exit);
+        if (swap) {
+          entry.cpu_type    = bswap_u32(entry.cpu_type);
+          entry.cpu_subtype = bswap_u32(entry.cpu_subtype);
+          entry.offset      = bswap_u64(entry.offset);
+          entry.size        = bswap_u64(entry.size);
+          entry.align       = bswap_u32(entry.align);
+          entry.reserved    = bswap_u32(entry.reserved);
+        }
+      } else {
+        MACHO_FatArch32 entry32;
+        TryRead(str8_deserial_read_struct(data, cursor, &entry32), cursor, exit);
+        entry.cpu_type    = swap ? bswap_u32(entry32.cpu_type)    : entry32.cpu_type;
+        entry.cpu_subtype = swap ? bswap_u32(entry32.cpu_subtype) : entry32.cpu_subtype;
+        entry.offset      = swap ? bswap_u32(entry32.offset)      : entry32.offset;
+        entry.size        = swap ? bswap_u32(entry32.size)        : entry32.size;
+        entry.align       = swap ? bswap_u32(entry32.align)       : entry32.align;
+      }
+      if (entry.reserved != 0) {
+        result.error = s("Nonzero Mach-O fat64 reserved field");
+        goto exit;
+      }
+      if (entry.size == 0 || entry.offset < table_end || entry.offset > data.size ||
+          entry.size > data.size - entry.offset) {
+        result.error = s("Invalid Mach-O fat slice range or architecture table overlap");
+        goto exit;
+      }
+      // fat_arch uses a 32-bit offset; fat_arch_64 uses a 64-bit offset.
+      if (entry.align >= (fat64 ? 64 : 32) || (entry.offset & (((U64)1 << entry.align) - 1)) != 0) {
+        result.error = s("Invalid Mach-O fat slice alignment");
+        goto exit;
+      }
+      ranges[idx] = rng_1u64(entry.offset, entry.offset + entry.size);
+      if (entry.size >= sizeof(U32) && macho_is_fat_magic(memory_read32(data.str + entry.offset))) {
+        result.error = s("Nested fat Mach-O is unsupported");
+        goto exit;
+      }
+      if (arch_hint == Arch_Null || arch_from_macho_cpu_type(entry.cpu_type) == arch_hint) {
+        matches += 1;
+        selected = ranges[idx];
+        metadata = entry;
+      }
+    }
+
+    // Bottom-up merge sort: worst-case O(n log n), including adversarial tables.
+    // Only ranges are reordered; selection above retains the original metadata.
+    for (U64 width = 1; width < count; width *= 2) {
+      for (U64 start = 0; start < count; start += 2*width) {
+        U64 middle = Min(start + width, count);
+        U64 end    = Min(start + 2*width, count);
+        U64 left   = start;
+        U64 right  = middle;
+        for (U64 dst = start; dst < end; dst += 1) {
+          if (left < middle && (right == end || ranges[left].min <= ranges[right].min)) {
+            sorted[dst] = ranges[left++];
+          } else {
+            sorted[dst] = ranges[right++];
+          }
+        }
+      }
+      Swap(Rng1U64 *, ranges, sorted);
+    }
+    for (U64 idx = 1; idx < count; idx += 1) {
+      if (ranges[idx].min < ranges[idx - 1].max) {
+        result.error = s("Overlapping Mach-O fat slices");
+        goto exit;
+      }
+    }
+    if (arch_hint == Arch_Null && count != 1) {
+      result.error = s("Multiple Mach-O architectures; specify architecture");
+      goto exit;
+    }
+    if (matches == 0) {
+      result.error = s("Requested architecture is missing from Mach-O fat image");
+      goto exit;
+    }
+    if (matches != 1) {
+      result.error = s("Multiple Mach-O fat slices match requested architecture");
+      goto exit;
+    }
+  }
+
+  String8        view   = str8(data.str + selected.min, selected.max - selected.min);
+  MACHO_Header64 header;
+  U64            cursor = 0;
+  if (view.size < sizeof(U32)) {
+    result.error = s("Truncated Mach-O magic");
+    goto exit;
+  }
+  magic = memory_read32(view.str);
+  if (magic != MACHO_Magic_64) {
+    result.error = macho_is_magic(magic) ? s("Unsupported Mach-O header (expected little-endian 64-bit)") : s("Invalid Mach-O magic");
+    goto exit;
+  }
+  result.error = s("Truncated Mach-O64 header");
+  TryRead(str8_deserial_read_struct(view, cursor, &header), cursor, exit);
+  Arch arch = arch_from_macho_cpu_type(header.cpu_type);
+  if (arch != Arch_x64 && arch != Arch_arm64) {
+    result.error = s("Unsupported Mach-O CPU (expected x86_64 or ARM64)");
+    goto exit;
+  }
+  if (is_fat && (header.cpu_type != metadata.cpu_type || header.cpu_subtype != metadata.cpu_subtype)) {
+    result.error = s("Mach-O fat slice CPU type or subtype does not match header");
+    goto exit;
+  }
+  if (arch_hint != Arch_Null && arch != arch_hint) {
+    result.error = s("Mach-O architecture does not match requested architecture");
+    goto exit;
+  }
+
+  result.valid = 1;
+  result.error = str8_zero();
+  result.arch  = arch;
+  result.range = selected;
+  result.data  = view;
+exit:;
+  scratch_end(scratch);
+  return result;
 }
 
 internal MACHO_Bin
@@ -63,18 +248,18 @@ macho_bin_from_data(Arena *arena, String8 data)
 
   U32 magic = macho_read_u32(data.str);
   switch (magic) {
-  case 0xcafebabeu:
-  case 0xbebafecau:
-  case 0xcafebabfu:
-  case 0xbfbafecau:
+  case MACHO_Magic_Fat32:
+  case MACHO_Magic_Fat32Swap:
+  case MACHO_Magic_Fat64:
+  case MACHO_Magic_Fat64Swap:
     return macho_bin_error(s("Unsupported fat Mach-O (select a thin image first)"));
-  case 0xcefaedfeu:
+  case MACHO_Magic_32Swap:
     return macho_bin_error(s("Unsupported big-endian 32-bit Mach-O"));
-  case 0xfeedfaceu:
+  case MACHO_Magic_32:
     return macho_bin_error(s("Unsupported 32-bit Mach-O"));
-  case 0xcffaedfeu:
+  case MACHO_Magic_64Swap:
     return macho_bin_error(s("Unsupported big-endian Mach-O"));
-  case 0xfeedfacfu: break;
+  case MACHO_Magic_64: break;
   default: return macho_bin_error(s("Invalid Mach-O magic"));
   }
 
@@ -82,20 +267,20 @@ macho_bin_from_data(Arena *arena, String8 data)
     return macho_bin_error(s("Truncated Mach-O64 header"));
   }
 
-  switch (macho_read_u32(data.str + 4)) {
-  case 0x01000007: bin.arch = Arch_x64; break;
-  case 0x0100000c: bin.arch = Arch_arm64; break;
+  bin.arch = arch_from_macho_cpu_type(macho_read_u32(data.str + 4));
+  switch (bin.arch) {
+  case Arch_x64: case Arch_arm64: break;
   default: return macho_bin_error(s("Unsupported Mach-O CPU (expected x86_64 or ARM64)"));
   }
 
   bin.file_type = macho_read_u32(data.str + 12);
   switch (bin.file_type) {
-  case 1: return macho_bin_error(s("Unsupported relocatable Mach-O"));
-  case 2:
-  case 6:
-  case 7:
-  case 8:
-  case 10: break;
+  case MACHO_FileType_Object: return macho_bin_error(s("Unsupported relocatable Mach-O"));
+  case MACHO_FileType_Execute:
+  case MACHO_FileType_Dylib:
+  case MACHO_FileType_Dylinker:
+  case MACHO_FileType_Bundle:
+  case MACHO_FileType_DSYM: break;
   default: return macho_bin_error(s("Unsupported Mach-O file type"));
   }
 
@@ -238,7 +423,7 @@ macho_bin_from_data(Arena *arena, String8 data)
 
           U32 section_type = section.flags & 0xff;
           B32 is_zerofill  = (section_type == 1 || section_type == 0xc || section_type == 0x12);
-          B32 is_absent    = (bin.file_type == 10 && !is_dwarf && raw_offset == 0);
+          B32 is_absent    = (bin.file_type == MACHO_FileType_DSYM && !is_dwarf && raw_offset == 0);
           if (section_size != 0 && !is_zerofill && !is_absent) {
             U64 offset = raw_offset;
             if (is_dwarf) {
