@@ -905,7 +905,6 @@ cv2r_convert(Arena *arena, CV2R_ConvertParams *params)
     lane_sync();
     
     // rjf: find max from all lanes
-    U64 exe_voff_max = 0;
     for EachIndex(l_idx, lane_count())
     {
       exe_voff_max = Max(exe_voff_max, lane_voff_maxes[l_idx]);
