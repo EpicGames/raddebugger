@@ -1016,6 +1016,13 @@ struct RDIM_BakeParams
   RDIM_LineTableChunkList line_tables;
 };
 
+typedef struct RDIM_BakeParamsNode RDIM_BakeParamsNode;
+struct RDIM_BakeParamsNode
+{
+  RDIM_BakeParamsNode *next;
+  RDIM_BakeParams v;
+};
+
 //- rjf: data sections
 
 typedef struct RDIM_BakeSection RDIM_BakeSection;

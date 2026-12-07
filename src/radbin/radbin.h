@@ -5,9 +5,44 @@
 #define RADBIN_H
 
 ////////////////////////////////
-//~ rjf: Generated Code
 
-#include "radbin/generated/radbin.meta.h"
+#define RB_FileFormat_XList \
+  X(Null,             "Unsupported format") \
+  X(PDB,              "PDB")                \
+  X(PE,               "PE")                 \
+  X(COFF_OBJ,         "COFF Object")        \
+  X(COFF_BigOBJ,      "COFF Big Object")    \
+  X(COFF_Archive,     "COFF Archive")       \
+  X(COFF_ThinArchive, "COFF Thin Archive")  \
+  X(ELF,              "ELF")                \
+  X(Macho,            "Mach-O")             \
+  X(RDI,              "RDI")                \
+  // end of list
+
+typedef enum
+{
+#define X(id, ...) RB_FileFormat_##id,
+  RB_FileFormat_XList
+#undef X
+  RB_FileFormat_COUNT
+} RB_FileFormat;
+
+#define RB_OutputKind_XList \
+  X(Null,      "",          "")                                          \
+  X(RDI,       "rdi",       "RAD Debug Info (.rdi) Conversion")          \
+  X(Dump,      "dump",      "Textual Dumping")                           \
+  X(Breakpad,  "breakpad",  "Breakpad Debug Info Conversion")            \
+  X(Stripped,  "stripped",  "Stripped RAD Debug Info (.rdi) Conversion") \
+  X(VOff2Line, "voff2line", "Virtual Offset -> Line Mapping")            \
+  // end of list
+
+typedef enum
+{
+#define X(id, ...) RB_OutputKind_##id,
+  RB_OutputKind_XList
+#undef X
+  RB_OutputKind_COUNT
+} RB_OutputKind;
 
 ////////////////////////////////
 //~ rjf: Thread Parameters
@@ -27,20 +62,26 @@ enum
 {
   RB_FileFormatFlag_HasDWARF   = (1<<0),
   RB_FileFormatFlag_HasEhFrame = (1<<1),
+  RB_FileFormatFlag_Explicit   = (1<<2),
 };
 
 typedef struct RB_File RB_File;
 struct RB_File
 {
-  Arena *data_arena;
-  RB_FileFormat format;
+  Arena             *data_arena;
+  RB_FileFormat      format;
   RB_FileFormatFlags format_flags;
-  String8 path;
-  String8 archive_member;
-  File file;
-  FileMap file_map;
-  String8 mapped_data;
-  String8 data;
+  String8            path;
+  String8            archive_member;
+  File               file;
+  FileMap            file_map;
+  String8            mapped_data;
+  String8            data;
+  union {
+    PE_BinInfo pe;
+    ELF_Bin    elf;
+    MACHO_Bin  macho;
+  };
 };
 
 typedef struct RB_InputImage
@@ -70,16 +111,7 @@ read_only global RB_File rb_file_nil = {0};
 #define rb_file_list_first(list) ((list)->first ? (list)->first->v : &rb_file_nil)
 
 ////////////////////////////////
-//~ Breakpad Module Identity
-
-typedef struct RB_BreakpadIdentity
-{
-  String8 os;
-  String8 cpu;
-  String8 debug_id;
-  String8 code_id;
-  String8 code_file;
-} RB_BreakpadIdentity;
+//~ Breakpad Public Symbols
 
 typedef struct RB_PublicSymbol
 {
@@ -95,7 +127,6 @@ typedef struct RB_Shared RB_Shared;
 struct RB_Shared
 {
   B32 input_error;
-  B32 has_zip_input;
   Arch arch_hint;
   B32 arch_hint_is_explicit;
   RB_FileList input_files;

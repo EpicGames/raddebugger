@@ -1339,6 +1339,7 @@ full_path_from_path(Arena *arena, String8 path)
   Temp scratch = scratch_begin(&arena, 1);
   String8 path_copy = str8_copy(scratch.arena, path);
   char buffer[PATH_MAX] = {0};
+  // TODO: realpath fails for nonexistent paths; add a fallback like mac_base.c
   realpath((char *)path_copy.str, buffer);
   String8 result = str8_copy(arena, str8_cstring(buffer));
   scratch_end(scratch);

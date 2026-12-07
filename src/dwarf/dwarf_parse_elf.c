@@ -1,6 +1,10 @@
 // Copyright (c) Epic Games Tools
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 
+#define SINFL_IMPLEMENTATION
+#include "third_party/sinfl/sinfl.h"
+#undef SINFL_IMPLEMENTATION
+
 internal B32
 dw_is_dwarf_present_from_elf_bin(String8 data, ELF_Bin *bin)
 {
@@ -19,10 +23,6 @@ dw_is_dwarf_present_from_elf_bin(String8 data, ELF_Bin *bin)
   }
   return is_dwarf_present;
 }
-
-#define SINFL_IMPLEMENTATION
-#include "third_party/sinfl/sinfl.h"
-#undef SINFL_IMPLEMENTATION
 
 internal DW_Raw
 dw_raw_from_elf_bin(Arena *arena, String8 data, ELF_Bin *bin)

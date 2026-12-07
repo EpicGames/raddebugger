@@ -1,9 +1,6 @@
 // Copyright (c) Epic Games Tools
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 
-#ifndef MACHO_C
-#define MACHO_C
-
 internal U16
 macho_read_u16(U8 *p)
 {
@@ -68,6 +65,14 @@ macho_is_fat_magic(U32 magic)
   B32 result = (magic == MACHO_Magic_Fat32 || magic == MACHO_Magic_Fat32Swap ||
                 magic == MACHO_Magic_Fat64 || magic == MACHO_Magic_Fat64Swap);
   return result;
+}
+
+internal B32
+macho_check_magic(String8 data)
+{
+  U32 magic = 0;
+  MemoryCopy(&magic, data.str, Min(data.size, sizeof(magic)));
+  return macho_is_fat_magic(magic) || macho_is_magic(magic);
 }
 
 internal MACHO_Slice
@@ -548,4 +553,3 @@ macho_symbols_from_bin(Arena *arena, String8 data, MACHO_Bin *bin)
   return result;
 }
 
-#endif // MACHO_C

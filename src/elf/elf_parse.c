@@ -6,12 +6,17 @@
 
 //- rjf: top-level binary parsing
 
+internal B32
+elf_check_magic(String8 data)
+{
+  return str8_match(str8_prefix(data, elf_magic_string.size), elf_magic_string, 0) && data.size >= ELF_Identifier_Max;
+}
+
 internal ELF_Bin
 elf_bin_from_data(Arena *arena, String8 data)
 {
   ELF_Bin bin = {0};
-  if(str8_match(str8_prefix(data, elf_magic_string.size), elf_magic_string, 0) &&
-     data.size >= ELF_Identifier_Max)
+  if(elf_check_magic(data))
   {
     //- rjf: parse sig/header
     U8 sig[ELF_Identifier_Max] = {0};
