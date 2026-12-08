@@ -675,7 +675,7 @@ idx_of_zero_byte64(U8 *ptr, U64 size)
   U64 mask_lsb = 0x01 * splat;
   U64 mask_msb = 0x80 * splat;
   U64 t = (x - mask_lsb) & (~x & mask_msb);
-  return ctz64(t) / 8;
+  return t ? ctz64(t) / 8 : 8;
 #endif
 }
 
