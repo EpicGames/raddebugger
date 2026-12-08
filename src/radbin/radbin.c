@@ -119,6 +119,8 @@ internal void
 rb_breakpad_help(void)
 {
   fprintf(stderr, "  Options:\n");
+  fprintf(stderr, "    --breakpad_module_name:<name>\n");
+  fprintf(stderr, "                     Override the module name emitted in the MODULE header.\n");
   fprintf(stderr, "    --breakpad_strip_path_prefix:<path>\n");
   fprintf(stderr, "                     Match a directory prefix case-insensitively, ignoring slash direction,\n");
   fprintf(stderr, "                     then remove it without changing the remaining path.\n");
@@ -1268,6 +1270,7 @@ rb_emit_breakpad(Arena       *arena,
                  RDI_Parsed  *rdi,
                  RB_File     *exe,
                  RB_File     *dbg,
+                 String8      module_name_override,
                  String8      strip_prefix,
                  String8List *out_blobs)
 {
@@ -1291,20 +1294,22 @@ rb_emit_breakpad(Arena       *arena,
   if (lane_idx() == 0) ProfScope("Dump MODULE + INFO") {
     RDI_TopLevelInfo *tli = rdi_element_from_name_idx(rdi, TopLevelInfo, 0);
 
-    // infer module name: PDB filename on Windows PDB, else exe/archive member, else RDI/dbg
-    String8 module_name_string = {0};
-    if (dbg != 0 && dbg->format == RB_FileFormat_PDB) {
-      module_name_string = dbg->path;
-    } else if (exe != 0) {
-      module_name_string = exe->archive_member.size != 0 ? exe->archive_member : exe->path;
-    }
+    // infer module name: explicit override, else PDB filename on Windows PDB, else exe/archive member, else RDI/dbg
+    String8 module_name_string = module_name_override;
     if (module_name_string.size == 0) {
-      module_name_string = str8_from_rdi_string_idx(rdi, tli->exe_name_string_idx);
+      if (dbg != 0 && dbg->format == RB_FileFormat_PDB) {
+        module_name_string = dbg->path;
+      } else if (exe != 0) {
+        module_name_string = exe->archive_member.size != 0 ? exe->archive_member : exe->path;
+      }
+      if (module_name_string.size == 0) {
+        module_name_string = str8_from_rdi_string_idx(rdi, tli->exe_name_string_idx);
+      }
+      if (module_name_string.size == 0 && dbg != 0) {
+        module_name_string = dbg->archive_member.size != 0 ? dbg->archive_member : dbg->path;
+      }
+      module_name_string = str8_skip_last_slash(module_name_string);
     }
-    if (module_name_string.size == 0 && dbg != 0) {
-      module_name_string = dbg->archive_member.size != 0 ? dbg->archive_member : dbg->path;
-    }
-    module_name_string = str8_skip_last_slash(module_name_string);
 
     String8 os        = s("");
     String8 cpu       = rb_breakpad_cpu_from_arch(arch_from_rdi_arch(tli->arch));
@@ -1888,12 +1893,30 @@ rb_thread_entry_point(void *p)
 
     B32     breakpad_subset       = output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_Stripped;
     String8 breakpad_strip_prefix = cmd_line_string(cmdline, s("breakpad_strip_path_prefix"));
-    if (output_kind == RB_OutputKind_Breakpad &&
-        cmd_line_has_flag(cmdline, s("breakpad_strip_path_prefix")) && breakpad_strip_prefix.size == 0) {
-      if (lane_idx() == 0) {
-        log_user_errorf("--breakpad_strip_path_prefix requires a nonempty directory prefix.\n");
+    String8 breakpad_module_name  = cmd_line_string(cmdline, s("breakpad_module_name"));
+    if (output_kind == RB_OutputKind_Breakpad) {
+      if (cmd_line_has_flag(cmdline, s("breakpad_strip_path_prefix")) && breakpad_strip_prefix.size == 0) {
+        if (lane_idx() == 0) {
+          log_user_errorf("--breakpad_strip_path_prefix requires a nonempty directory prefix.\n");
+        }
+        goto exit;
       }
-      goto exit;
+      if (cmd_line_has_flag(cmdline, s("breakpad_module_name"))) {
+        B32 valid_module_name = breakpad_module_name.size != 0;
+        for EachIndex(i, breakpad_module_name.size) {
+          U8 ch = breakpad_module_name.str[i];
+          if (ch < 0x20 || ch == 0x7f || char_is_slash(ch)) {
+            valid_module_name = 0;
+            break;
+          }
+        }
+        if ( ! valid_module_name) {
+          if (lane_idx() == 0) {
+            log_user_errorf("--breakpad_module_name requires a nonempty module name without slashes or control characters.\n");
+          }
+          goto exit;
+        }
+      }
     }
 
     // unpack subset flags
@@ -2275,7 +2298,7 @@ rb_thread_entry_point(void *p)
     } break;
 
     case RB_OutputKind_Breakpad: {
-      if ( ! rb_emit_breakpad(arena, flat_rdi, selected.exe, selected.dbg, breakpad_strip_prefix, &output_blobs)) {
+      if ( ! rb_emit_breakpad(arena, flat_rdi, selected.exe, selected.dbg, breakpad_module_name, breakpad_strip_prefix, &output_blobs)) {
         goto exit;
       }
     } break;
