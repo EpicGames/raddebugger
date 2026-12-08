@@ -17,8 +17,14 @@ fi
 
 # --- Mix Git Commit ID -------------------------------------------------------
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  auto_compile_flags="$auto_compile_flags -DBUILD_GIT_HASH=\"$(git describe --always --dirty)\" -DBUILD_GIT_HASH_FULL=$(git rev-parse HEAD)"
+  git_hash="${RADDBG_GIT_HASH:-$(git describe --always --dirty)}"
+  git_hash_full="${RADDBG_GIT_HASH_FULL:-$(git rev-parse HEAD)}"
+else
+  git_hash="${RADDBG_GIT_HASH:-}"
+  git_hash_full="${RADDBG_GIT_HASH_FULL:-}"
 fi
+if [[ -n "$git_hash" ]];      then auto_compile_flags="$auto_compile_flags -DBUILD_GIT_HASH=\"$git_hash\""; fi
+if [[ -n "$git_hash_full" ]]; then auto_compile_flags="$auto_compile_flags -DBUILD_GIT_HASH_FULL=\"$git_hash_full\""; fi
 
 # --- Compile/Link Line Definitions -------------------------------------------
 cc_cflags_gcc=""
