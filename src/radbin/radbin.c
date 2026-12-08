@@ -130,7 +130,7 @@ rb_breakpad_help(void)
   fprintf(stderr, "  All input files specified on the command line will be dumped. The following\n");
   fprintf(stderr, "  formats are currently supported: PE, COFF, RDI, ELF, and x64/ARM64 Mach-O.\n");
   fprintf(stderr, "\n");
-  fprintf(stderr, "  Pass the DWARF input file for a dSYM bundle, or a .dSYM.zip archive.\n");
+  fprintf(stderr, "  Pass a dSYM bundle (.dSYM), its DWARF file, or a .dSYM.zip archive.\n");
   fprintf(stderr, "  ZIP/ZIP64 Stored and Deflate archives are read in memory; exactly one\n");
   fprintf(stderr, "  DWARF member is required. Use the global --arch:<name> option to select\n");
   fprintf(stderr, "  a unique slice in a fat Mach-O input (including zipped dSYMs).\n");
@@ -922,6 +922,38 @@ rb_resolve_companion_path(Arena *arena, String8 ref_path, String8 parent_file)
   return result;
 }
 
+internal String8
+rb_find_dwarf_input_in_dsym_bundle(Arena *arena, String8 bundle_path, String8 *error)
+{
+  Temp    scratch   = scratch_begin(&arena, 1);
+  String8 result    = {0};
+  String8 dwarf_dir = str8f(scratch.arena, "%S/Contents/Resources/DWARF", bundle_path);
+  if (folder_path_exists(dwarf_dir)) {
+    FileIter *iter = file_iter_begin(scratch.arena, dwarf_dir, FileIterFlag_SkipFolders);
+    FileInfo  info = {0};
+    while (file_iter_next(scratch.arena, iter, &info)) {
+      if (str8_match(str8_prefix(info.name, 2), s("._"), 0) ||
+          str8_match(info.name, s(".DS_Store"), 0)) {
+        continue;
+      }
+      if (result.size != 0) {
+        if (error) { *error = s("Multiple DWARF files in dSYM bundle; provide one dSYM per input"); }
+        result = str8_zero();
+        break;
+      }
+      result = str8f(arena, "%S/%S", dwarf_dir, info.name);
+    }
+    file_iter_end(iter);
+    if (result.size == 0 && error && error->size == 0) {
+      *error = s("No DWARF file found in dSYM bundle");
+    }
+  } else if (error) {
+    *error = s("No Contents/Resources/DWARF directory found in dSYM bundle");
+  }
+  scratch_end(scratch);
+  return result;
+}
+
 internal void
 rb_load_input_files(Arena *arena, CmdLine *cmdline)
 {
@@ -939,6 +971,23 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
     Temp iter_temp = temp_begin(scratch.arena);
 
     String8 input_file_path = full_path_from_path(arena, n->string);
+    if (input_file_path.size > 1 &&
+        (input_file_path.str[input_file_path.size - 1] == '/' || input_file_path.str[input_file_path.size - 1] == '\\')) {
+      input_file_path = str8_chop(input_file_path, 1);
+    }
+    if (str8_match_wildcard(input_file_path, s("*.dSYM"), StringMatchFlag_CaseInsensitive) &&
+        folder_path_exists(input_file_path)) {
+      String8 error      = {0};
+      String8 dwarf_path = rb_find_dwarf_input_in_dsym_bundle(arena, input_file_path, &error);
+      if (dwarf_path.size == 0) {
+        log_user_errorf("%S: %S\n", input_file_path, error);
+        rb_shared->input_error = 1;
+        temp_end(iter_temp);
+        n = n->next;
+        continue;
+      }
+      input_file_path = dwarf_path;
+    }
 
     // skip companion if the user already provided an explicit debug file or this exact path
     if ( ! explicit_pass) {
@@ -949,7 +998,10 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
       }
       if ( ! skip) {
         for EachNode(existing, RB_FileNode, rb_shared->input_files.first) {
-          if (str8_match(existing->v->path, input_file_path, StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive)) {
+          if (str8_match(existing->v->path, input_file_path, StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive) ||
+              (existing->v->format == RB_FileFormat_Macho && existing->v->macho.file_type == MACHO_FileType_DSYM &&
+               (str8_match_wildcard(input_file_path, s("*.dSYM/Contents/Resources/DWARF/*"), StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive) ||
+                str8_match_wildcard(input_file_path, s("*.dSYM.zip"), StringMatchFlag_CaseInsensitive)))) {
             skip = 1;
             break;
           }
@@ -1103,6 +1155,23 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
         if (raw.sec[DW_SectionKind_Info].data.size != 0 && raw.sec[DW_SectionKind_Abbrev].data.size != 0) {
           file_format_flags |= RB_FileFormatFlag_HasDWARF;
           log_infof("DWARF data detected in %S (Mach-O)\n", input_file_path);
+        } else if (macho_bin.file_type != MACHO_FileType_DSYM) {
+          String8 dsym_bundle = str8f(iter_temp.arena, "%S.dSYM", input_file_path);
+          String8 dsym_path   = str8f(iter_temp.arena, "%S/Contents/Resources/DWARF/%S", dsym_bundle, str8_skip_last_slash(input_file_path));
+          String8 dsym_zip    = str8f(iter_temp.arena, "%S.dSYM.zip", input_file_path);
+          if (file_path_exists(dsym_path)) {
+            log_infof("Found sibling dSYM for %S at %S\n", input_file_path, dsym_path);
+            str8_list_push(arena, &companion_tasks, str8_copy(arena, dsym_path));
+          } else if (folder_path_exists(dsym_bundle)) {
+            String8 found = rb_find_dwarf_input_in_dsym_bundle(arena, dsym_bundle, 0);
+            if (found.size != 0) {
+              log_infof("Found sibling dSYM for %S at %S\n", input_file_path, found);
+              str8_list_push(arena, &companion_tasks, found);
+            }
+          } else if (file_path_exists(dsym_zip)) {
+            log_infof("Found sibling dSYM ZIP for %S at %S\n", input_file_path, dsym_zip);
+            str8_list_push(arena, &companion_tasks, str8_copy(arena, dsym_zip));
+          }
         }
       }
     } break;
