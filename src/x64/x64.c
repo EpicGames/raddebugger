@@ -9,6 +9,17 @@
 ////////////////////////////////
 //~ cpuid
 
+#if ARCH_X64
+#if COMPILER_CLANG || COMPILER_GCC
+# pragma push_macro("__cpuid")
+# pragma push_macro("__cpuid_count")
+# undef __cpuid
+# undef __cpuid_count
+# include <cpuid.h>
+# pragma pop_macro("__cpuid_count")
+# pragma pop_macro("__cpuid")
+#endif
+
 internal void
 x64_cpuid(U32 leaf, U32 *eax, U32 *ebx, U32 *ecx, U32 *edx)
 {
@@ -50,10 +61,12 @@ x64_cpuid_ex(U32 leaf, U32 sub_leaf, U32 *eax, U32 *ebx, U32 *ecx, U32 *edx)
 # error "cpuid_count is not defined for this compiler"
 #endif
 }
+#endif // ARCH_X64
 
 ////////////////////////////////
 //~ fxsave/xsave
 
+#if ARCH_X64
 internal B32
 x64_is_xsave_supported(void)
 {
@@ -69,6 +82,7 @@ x64_get_xsave_size(void)
   x64_cpuid_ex(0xd, 0, 0, &xsave_size, 0, 0);
   return xsave_size;
 }
+#endif // ARCH_X64
 
 internal U16
 x64_xsave_tag_word_from_real_tag_word(U16 ftw)
@@ -83,6 +97,7 @@ x64_xsave_tag_word_from_real_tag_word(U16 ftw)
   return compact;
 }
 
+#if ARCH_X64
 internal U32
 x64_xsave_offset_from_feature_flag(U64 xcr0, X64_XStateComponentIdx comp_idx)
 {
@@ -124,6 +139,7 @@ x64_get_xsave_layout(U64 xcr0)
   xsave_layout.tile_data_offset = x64_xsave_offset_from_feature_flag(xcr0, X64_XStateComponentIdx_TILEDATA);
   return xsave_layout;
 }
+#endif // ARCH_X64
 
 ////////////////////////////////
 //~ Debug Control Register

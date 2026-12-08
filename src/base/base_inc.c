@@ -33,7 +33,11 @@
 #if OS_WINDOWS
 # include "win32/base/win32_base.c"
 #elif OS_LINUX
+# include "posix/base/posix_base.c"
 # include "linux/base/linux_base.c"
+#elif OS_MAC
+# include "posix/base/posix_base.c"
+# include "mac/base/mac_base.c"
 #else
 # error Operating system backend not found for base layer.
 #endif

@@ -110,7 +110,7 @@
 ////////////////////////////////
 //~ rjf: Arch Cracking
 
-#if defined(ARCH_X64)
+#if defined(ARCH_X64) || defined(ARCH_ARM64)
 # define ARCH_64BIT 1
 #elif defined(ARCH_X86)
 # define ARCH_32BIT 1
@@ -241,11 +241,10 @@
 ////////////////////////////////
 //~ rjf: Unsupported Errors
 
-#if ARCH_X86
-# error You tried to build in x86 (32 bit) mode, but currently, only building in x64 (64 bit) mode is supported.
-#endif
-#if !ARCH_X64
-# error You tried to build with an unsupported architecture. Currently, only building in x64 mode is supported.
+#if !ARCH_X64 && !ARCH_ARM64
+# error You tried to build with an unsupported architecture. Only x64 and ARM64 hosts are supported.
+#elif ARCH_ARM64 && !OS_MAC
+# error ARM64 hosts are currently supported only on macOS.
 #endif
 
 ////////////////////////////////
