@@ -1101,8 +1101,6 @@ cv2r_convert(Arena *arena, CV2R_ConvertParams *params)
         //- rjf: unpack unit
         CV_SymbolStream *sym = comp_units[unit_idx].sym;
         CV2R_C13Info *c13 = &unit_c13_info[unit_idx];
-        String8 obj_name = comp_units[unit_idx].obj_name;
-        String8 obj_folder_path = backslashed_from_str8(scratch2.arena, str8_chop_last_slash(obj_name));
         
         //- rjf: find all inline site symbols & gather file stubs
         CV2R_SrcFileStubNode  *first_src_file_stub  = 0;
@@ -1203,13 +1201,6 @@ cv2r_convert(Arena *arena, CV2R_ConvertParams *params)
                     {
                       PathStyle file_path_sanitized_style = path_style_from_str8(file_path_sanitized);
                       String8List file_path_sanitized_parts = str8_split_path(scratch2.arena, file_path_sanitized);
-                      if(file_path_sanitized_style == PathStyle_Relative)
-                      {
-                        String8List obj_folder_path_parts = str8_split_path(scratch2.arena, obj_folder_path);
-                        str8_list_concat_in_place(&obj_folder_path_parts, &file_path_sanitized_parts);
-                        file_path_sanitized_parts = obj_folder_path_parts;
-                        file_path_sanitized_style = path_style_from_str8(obj_folder_path);
-                      }
                       str8_path_list_resolve_dots_in_place(&file_path_sanitized_parts, file_path_sanitized_style);
                       file_path_sanitized = str8_path_list_join_by_style(scratch2.arena, &file_path_sanitized_parts, file_path_sanitized_style);
                     }
@@ -1272,13 +1263,6 @@ cv2r_convert(Arena *arena, CV2R_ConvertParams *params)
             {
               PathStyle file_path_sanitized_style = path_style_from_str8(file_path_sanitized);
               String8List file_path_sanitized_parts = str8_split_path(scratch2.arena, file_path_sanitized);
-              if(file_path_sanitized_style == PathStyle_Relative)
-              {
-                String8List obj_folder_path_parts = str8_split_path(scratch2.arena, obj_folder_path);
-                str8_list_concat_in_place(&obj_folder_path_parts, &file_path_sanitized_parts);
-                file_path_sanitized_parts = obj_folder_path_parts;
-                file_path_sanitized_style = path_style_from_str8(obj_folder_path);
-              }
               str8_path_list_resolve_dots_in_place(&file_path_sanitized_parts, file_path_sanitized_style);
               file_path_sanitized = str8_path_list_join_by_style(scratch2.arena, &file_path_sanitized_parts, file_path_sanitized_style);
             }
@@ -1495,7 +1479,6 @@ cv2r_convert(Arena *arena, CV2R_ConvertParams *params)
             MemoryZeroStruct(&obj_name);
           }
         }
-        String8 obj_folder_path = backslashed_from_str8(scratch.arena, str8_chop_last_slash(obj_name));
         
         // rjf: extract unit group name
         String8 group_name = {0};
@@ -1518,13 +1501,6 @@ cv2r_convert(Arena *arena, CV2R_ConvertParams *params)
             {
               PathStyle file_path_sanitized_style = path_style_from_str8(file_path_sanitized);
               String8List file_path_sanitized_parts = str8_split_path(scratch.arena, file_path_sanitized);
-              if(file_path_sanitized_style == PathStyle_Relative)
-              {
-                String8List obj_folder_path_parts = str8_split_path(scratch.arena, obj_folder_path);
-                str8_list_concat_in_place(&obj_folder_path_parts, &file_path_sanitized_parts);
-                file_path_sanitized_parts = obj_folder_path_parts;
-                file_path_sanitized_style = path_style_from_str8(obj_folder_path);
-              }
               str8_path_list_resolve_dots_in_place(&file_path_sanitized_parts, file_path_sanitized_style);
               file_path_sanitized = str8_path_list_join_by_style(scratch.arena, &file_path_sanitized_parts, file_path_sanitized_style);
             }
@@ -1689,13 +1665,6 @@ cv2r_convert(Arena *arena, CV2R_ConvertParams *params)
                       {
                         PathStyle file_path_sanitized_style = path_style_from_str8(file_path_sanitized);
                         String8List file_path_sanitized_parts = str8_split_path(scratch.arena, file_path_sanitized);
-                        if(file_path_sanitized_style == PathStyle_Relative)
-                        {
-                          String8List obj_folder_path_parts = str8_split_path(scratch.arena, obj_folder_path);
-                          str8_list_concat_in_place(&obj_folder_path_parts, &file_path_sanitized_parts);
-                          file_path_sanitized_parts = obj_folder_path_parts;
-                          file_path_sanitized_style = path_style_from_str8(obj_folder_path);
-                        }
                         str8_path_list_resolve_dots_in_place(&file_path_sanitized_parts, file_path_sanitized_style);
                         file_path_sanitized = str8_path_list_join_by_style(scratch.arena, &file_path_sanitized_parts, file_path_sanitized_style);
                       }
