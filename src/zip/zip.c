@@ -326,8 +326,9 @@ zip_extract(Arena *arena, String8 data, ZIP_Entry *entry)
     MemoryCopy(out, compressed.str, size);
   } break;
   case ZIP_CompressionMethod_Deflate: {
-    size_t written = sinflate(out, (size_t)size, compressed.str, (size_t)compressed.size);
-    if (written == (size_t)-1 || written != size) {
+    struct sinfl_state state = {0};
+    ptrdiff_t written = sinflate(&state, out, (size_t)size, compressed.str, (size_t)compressed.size);
+    if (written != size) {
       result.error = s("Invalid ZIP Deflate stream or inflated size");
       goto fail;
     }
