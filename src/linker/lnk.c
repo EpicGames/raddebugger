@@ -687,7 +687,8 @@ lnk_make_linker_coff_obj(Arena            *arena,
                          String8           exe_path,
                          String8           pdb_path,
                          String8           cmd_line,
-                         String8           obj_name)
+                         String8           obj_name,
+                         LNK_SectionTable *sectab)
 {
   Temp scratch = scratch_begin(&arena, 1);
   
@@ -712,7 +713,55 @@ lnk_make_linker_coff_obj(Arena            *arena,
     str8_list_push(scratch.arena, &env_list, str8_lit(""));
     str8_list_push(scratch.arena, &symbols, cv_make_symbol(scratch.arena, CV_SymKind_ENVBLOCK, cv_make_envblock(scratch.arena, env_list)));
 
-    // TODO: emit S_SECTION and S_COFFGROUP
+    //
+    // S_COFFGROUP
+    //
+    // Walk final output sections in RVA order. Chunks inside each section are
+    // already sorted by sort_idx and laid out monotonically, so chunks sharing
+    // a group name are adjacent.
+    if (sectab != 0) {
+      for EachNode(n, LNK_SectionNode, sectab->list.first) {
+        LNK_Section *section = &n->data;
+        if (section->voff == 0) { continue; }
+        U16 section_number = safe_cast_u16(section->sect_idx + 1);
+
+        for (LNK_SectionContribChunk *chunk = section->contribs.first; chunk != 0; ) {
+          String8 name = chunk->sort_idx;
+          if (name.size == 0 || chunk->count == 0) {
+            chunk = chunk->next;
+            continue;
+          }
+
+          LNK_SectionContrib *first_sc = chunk->v[0];
+          Assert(first_sc->u.sect_idx + 1 == section_number);
+          CV_SymCoffGroup group = {
+            .off             = first_sc->u.off,
+            .sec             = section_number,
+            .characteristics = chunk->flags ? chunk->flags : section->flags,
+          };
+
+          U64 opl = group.off;
+          for (; chunk != 0 && str8_match(chunk->sort_idx, name, 0); chunk = chunk->next) {
+            if (chunk->count == 0) { continue; }
+            LNK_SectionContrib *last_sc = chunk->v[chunk->count - 1];
+            Assert(last_sc->u.sect_idx + 1 == section_number);
+            opl                    = Max(opl, (U64)last_sc->u.off + lnk_size_from_section_contrib(last_sc));
+            group.characteristics |= chunk->flags;
+          }
+          group.size = safe_cast_u32(opl - group.off);
+
+          U64 body_size   = sizeof(group) + name.size + 1;
+          U64 record_size = AlignPow2(sizeof(CV_SymbolHeader) + body_size, PDB_SYMBOL_ALIGN);
+          if (record_size - sizeof(CV_SymSize) > CV_SymSize_Max) {
+            lnk_error(LNK_Error_IllData, "COFF group name is too long for a CodeView record: %S", name);
+            continue;
+          }
+          str8_list_push(scratch.arena, &symbols, cv_make_symbol(scratch.arena, CV_SymKind_COFFGROUP, cv_make_coff_group(scratch.arena, group, name)));
+        }
+      }
+    }
+
+    // TODO: emit S_SECTION
     // TODO: emit S_TRAMPOLINE
     
     debug_symbols = lnk_make_debug_s(scratch.arena, symbols);
@@ -2702,22 +2751,6 @@ lnk_link_image(TP_Context *tp, TP_Arena *arena, LNK_Config *config, LNK_Inputer 
   }
 
   if (lnk_do_debug_info(config)) {
-    {
-      String8 linker_path = get_process_info()->binary_file_path;
-
-      // the command line in * Linker * doesn't have inputs because it can overflow the 64KiB symbol limit on S_ENVBLOCK
-      // so only switches are stored
-      String8List cmd_line_list = lnk_data_from_cmd_line(scratch.arena, config->cmd_line);
-      String8     pdb_cmd_line  = str8_list_join(scratch.arena, &cmd_line_list, 0);
-
-      ProfBegin("Build * Linker * Obj");
-      String8    obj_name = str8_lit("* Linker *");
-      String8    obj_data = lnk_make_linker_coff_obj(arena->v[0], config->time_stamp, config->machine, g_io_work_dir, linker_path, config->pdb_name, pdb_cmd_line, obj_name);
-      LNK_Input *input    = lnk_inputer_push_obj_linkgen(inputer, 0, obj_name, obj_data);
-      input->exclude_from_debug_info = 0;
-      ProfEnd();
-    }
-
     ProfBegin("Build * Debug Directories *");
     if (config->debug_mode == LNK_DebugMode_Full) {
       String8 pdb_dir_obj = pe_make_debug_directory_pdb_obj(arena->v[0], config->machine, config->guid, config->age, config->time_stamp, config->pdb_alt_path);
@@ -4514,7 +4547,7 @@ THREAD_POOL_TASK_FUNC(lnk_gather_sections_task)
         String8                  defn_name_with_flags = lnk_make_name_with_flags(sectab->arena, sect_defn->name, sect_defn->flags);
         LNK_SectionContribChunk *contrib_chunk        = hash_table_search_string_raw(task->contribs_ht, defn_name_with_flags);
         if (!contrib_chunk) {
-          contrib_chunk = lnk_section_contrib_chunk_list_push_chunk(main_arena, &sect->contribs, sect_defn->contribs_count, sect_defn->name);
+          contrib_chunk = lnk_section_contrib_chunk_list_push_chunk(main_arena, &sect->contribs, sect_defn->contribs_count, sect_defn->name, sect_defn->flags);
           hash_table_push_string_raw(sectab->arena, task->contribs_ht, defn_name_with_flags, contrib_chunk);
         }
 
@@ -6186,7 +6219,7 @@ lnk_build_image(TP_Arena *arena, TP_Context *tp, LNK_Config *config, LNK_SymbolT
         }
 
         // append common block's contribution
-        LNK_SectionContribChunk *common_block_chunk = lnk_section_contrib_chunk_list_push_chunk(sectab->arena, &common_block_sect->contribs, 1, str8_lit(".bss"));
+        LNK_SectionContribChunk *common_block_chunk = lnk_section_contrib_chunk_list_push_chunk(sectab->arena, &common_block_sect->contribs, 1, str8_lit(".bss"), common_block_sect->flags);
         LNK_SectionContrib      *common_block_sc    = lnk_section_contrib_chunk_push(common_block_chunk, 1);
         common_block_sc->u.obj_idx              = max_U32;
         common_block_sc->u.obj_section_number   = 0;
@@ -6310,7 +6343,7 @@ lnk_build_image(TP_Arena *arena, TP_Context *tp, LNK_Config *config, LNK_SymbolT
       String8 base_relocs_data = lnk_build_base_relocs(tp, arena, config, objs_count, objs);
       if (base_relocs_data.size) {
         LNK_Section             *reloc          = lnk_image_section_table_push(config, sectab, str8_lit(".reloc"), PE_RELOC_SECTION_FLAGS);
-        LNK_SectionContribChunk *first_sc_chunk = lnk_section_contrib_chunk_list_push_chunk(sectab->arena, &reloc->contribs, 1, str8_zero());
+        LNK_SectionContribChunk *first_sc_chunk = lnk_section_contrib_chunk_list_push_chunk(sectab->arena, &reloc->contribs, 1, str8_zero(), reloc->flags);
         LNK_SectionContrib      *sc             = lnk_section_contrib_chunk_push(first_sc_chunk, 1);
         sc->first_data_node.string = base_relocs_data;
         sc->last_data_node         = &sc->first_data_node;
@@ -6338,7 +6371,7 @@ lnk_build_image(TP_Arena *arena, TP_Context *tp, LNK_Config *config, LNK_SymbolT
   {
     String8List              image_header_data     = lnk_build_win32_header(sectab->arena, symtab, config, task.image_sects, AlignPow2(expected_image_header_size, config->file_align), &image_file_header_off, &image_string_table);
     LNK_Section             *image_header_sect     = lnk_section_table_push(sectab, str8_lit(".rad_linker_image_header_section"), 0);
-    LNK_SectionContribChunk *image_header_sc_chunk = lnk_section_contrib_chunk_list_push_chunk(sectab->arena, &image_header_sect->contribs, 1, str8_zero());
+    LNK_SectionContribChunk *image_header_sc_chunk = lnk_section_contrib_chunk_list_push_chunk(sectab->arena, &image_header_sect->contribs, 1, str8_zero(), 0);
     LNK_SectionContrib      *image_header_sc       = lnk_section_contrib_chunk_push(image_header_sc_chunk, 1);
     image_header_sc->align           = config->file_align;
     image_header_sc->first_data_node = *image_header_data.first;
@@ -7056,6 +7089,26 @@ lnk_run_linker(LNK_Config *config)
   Temp huge_temp = {0};
   if (lnk_do_debug_info(config)) {
     lnk_timer_begin(LNK_Timer_Debug);
+
+    ProfScope("Build * Linker * Obj") {
+      String8 linker_path = get_process_info()->binary_file_path;
+
+      // the command line in * Linker * doesn't have inputs because it can overflow the 64KiB symbol limit on S_ENVBLOCK
+      // so only switches are stored
+      String8List cmd_line_list = lnk_data_from_cmd_line(scratch.arena, config->cmd_line);
+      String8     pdb_cmd_line  = str8_list_join(scratch.arena, &cmd_line_list, 0);
+
+      String8       obj_name = str8_lit("* Linker *");
+      String8       obj_data = lnk_make_linker_coff_obj(arena->v[0], config->time_stamp, config->machine, g_io_work_dir, linker_path, config->pdb_name, pdb_cmd_line, obj_name, image_ctx.sectab);
+      LNK_InputList inputs   = {0};
+      LNK_Input    *input    = lnk_input_push(arena->v[0], &inputs, obj_name, obj_data);
+      input->type            = COFF_DataType_Obj;
+      lnk_obj_from_input_many(tp, arena, (LNK_InputPtrArray){ .count = 1, .v = &input }, config->remove_sections);
+      input->obj->data.input_idx = safe_cast_u32(link.objs.count);
+      lnk_obj_list_push_node(&link.objs, input->obj);
+      objs_count = link.objs.count;
+      objs       = lnk_array_from_obj_list(scratch.arena, link.objs);
+    }
 
     U64       debug_info_objs_count = 0;
     LNK_Obj **debug_info_objs       = lnk_debug_filter_objs(scratch.arena, objs, objs_count, &debug_info_objs_count);

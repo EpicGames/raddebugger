@@ -21,6 +21,7 @@ internal String8     cv_make_symbol(Arena *arena, CV_SymKind kind, String8 data)
 internal String8   cv_make_obj_name(Arena *arena, String8 obj_path, U32 sig);
 internal String8   cv_make_comp3(Arena *arena, CV_Compile3Flags flags, CV_Language lang, CV_Arch arch, U16 ver_fe_major, U16 ver_fe_minor, U16 ver_fe_build, U16 ver_feqfe, U16 ver_major, U16 ver_minor, U16 ver_build, U16 ver_qfe, String8 version_string);
 internal String8   cv_make_envblock(Arena *arena, String8List strings);
+internal String8   cv_make_coff_group(Arena *arena, CV_SymCoffGroup group, String8 name);
 internal String8   cv_make_proc32(Arena *arena, CV_SymProc32 proc, String8 name);
 internal String8   cv_make_end(Arena *arena);
 internal String8   cv_make_data32(Arena *arena, CV_SymData32 data, String8 name);

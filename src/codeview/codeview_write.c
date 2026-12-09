@@ -156,6 +156,12 @@ cv_make_envblock(Arena *arena, String8List strings)
 }
 
 internal String8
+cv_make_coff_group(Arena *arena, CV_SymCoffGroup group, String8 name)
+{
+  return cv_record_named_data(arena, str8_struct(&group), name);
+}
+
+internal String8
 cv_make_proc32(Arena *arena, CV_SymProc32 proc, String8 name)
 {
   return cv_record_named_data(arena, str8_struct(&proc), name);

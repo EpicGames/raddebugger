@@ -20,7 +20,7 @@ lnk_section_contrib_chunk_push_atomic(LNK_SectionContribChunk *chunk, U64 count)
 }
 
 internal LNK_SectionContribChunk *
-lnk_section_contrib_chunk_list_push_chunk(Arena *arena, LNK_SectionContribChunkList *list, U64 cap, String8 sort_idx)
+lnk_section_contrib_chunk_list_push_chunk(Arena *arena, LNK_SectionContribChunkList *list, U64 cap, String8 sort_idx, COFF_SectionFlags flags)
 {
   LNK_SectionContribChunk *chunk = push_array(arena, LNK_SectionContribChunk, 1);
   chunk->count    = 0;
@@ -28,6 +28,7 @@ lnk_section_contrib_chunk_list_push_chunk(Arena *arena, LNK_SectionContribChunkL
   chunk->v        = push_array(arena, LNK_SectionContrib *, cap);
   chunk->v2       = push_array(arena, LNK_SectionContrib, cap);
   chunk->sort_idx = sort_idx;
+  chunk->flags    = flags;
   for (U64 i = 0; i < cap; i += 1) { chunk->v[i] = &chunk->v2[i]; }
   SLLQueuePush(list->first, list->last, chunk);
   list->chunk_count += 1;

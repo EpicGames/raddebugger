@@ -31,6 +31,7 @@ typedef struct LNK_SectionContribChunk
   U64                             count;
   U64                             cap;
   String8                         sort_idx;
+  COFF_SectionFlags               flags;
   LNK_SectionContrib            **v;
   LNK_SectionContrib             *v2;
 } LNK_SectionContribChunk;
@@ -90,7 +91,7 @@ typedef struct LNK_SectionTable
 
 internal LNK_SectionContrib *       lnk_section_contrib_chunk_push(LNK_SectionContribChunk *chunk, U64 count);
 internal LNK_SectionContrib *       lnk_section_contrib_chunk_push_atomic(LNK_SectionContribChunk *chunk, U64 count);
-internal LNK_SectionContribChunk *  lnk_section_contrib_chunk_list_push_chunk(Arena *arena, LNK_SectionContribChunkList *list, U64 cap, String8 sort_idx);
+internal LNK_SectionContribChunk *  lnk_section_contrib_chunk_list_push_chunk(Arena *arena, LNK_SectionContribChunkList *list, U64 cap, String8 sort_idx, COFF_SectionFlags flags);
 internal void                       lnk_section_contrib_chunk_list_concat_in_place(LNK_SectionContribChunkList *list, LNK_SectionContribChunkList *to_concat);
 internal LNK_SectionContribChunk ** lnk_array_from_section_contrib_chunk_list(Arena *arena, LNK_SectionContribChunkList list);
 
