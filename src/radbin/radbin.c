@@ -631,17 +631,31 @@ rb_breakpad_public_records(Arena      *arena,
   }
 
   if (capacity != 0) {
-    // cover exactly the bounding ranges used by emitted FUNC records, not all
+    // cover exactly the ranges used by emitted FUNC records, not all
     // scopes or CU ranges; PUBLIC is only a fallback where FUNC has no coverage
-    U64          procedure_count = 0;
-    RDI_Symbol  *procedures      = rdi_table_from_name(rdi, Procedures, &procedure_count);
-    Rng1U64Array covered         = {0};
-    covered.v = push_array_no_zero(scratch.arena, Rng1U64, procedure_count);
+    U64          procedure_count  = 0;
+    RDI_Symbol  *procedures       = rdi_table_from_name(rdi, Procedures, &procedure_count);
+    U64          scope_voff_count = 0;
+    U64         *scope_voffs      = rdi_table_from_name(rdi, ScopeVOffData, &scope_voff_count);
+    U64          range_capacity   = 0;
     for EachIndex(idx, procedure_count) {
       RDI_Scope *scope = rdi_element_from_name_idx(rdi, Scopes, procedures[idx].root_scope_idx);
-      if (scope->voff_range_opl > scope->voff_range_first) {
-        U64 min = *rdi_element_from_name_idx(rdi, ScopeVOffData, scope->voff_range_first);
-        U64 max = *rdi_element_from_name_idx(rdi, ScopeVOffData, scope->voff_range_opl - 1);
+      U64        first = Min(scope->voff_range_first, scope_voff_count);
+      U64        opl   = Min(scope->voff_range_opl, scope_voff_count);
+      if (opl > first) {
+        range_capacity += (opl - first) / 2;
+      }
+    }
+
+    Rng1U64Array covered = {0};
+    covered.v = push_array_no_zero(scratch.arena, Rng1U64, range_capacity);
+    for EachIndex(idx, procedure_count) {
+      RDI_Scope *scope = rdi_element_from_name_idx(rdi, Scopes, procedures[idx].root_scope_idx);
+      U64        first = Min(scope->voff_range_first, scope_voff_count);
+      U64        opl   = Min(scope->voff_range_opl, scope_voff_count);
+      for (U64 voff_idx = first; voff_idx + 1 < opl; voff_idx += 2) {
+        U64 min = scope_voffs[voff_idx + 0];
+        U64 max = scope_voffs[voff_idx + 1];
         if (min < max) {
           covered.v[covered.count++] = r1u64(min, max);
         }
@@ -1424,67 +1438,76 @@ rb_emit_breakpad(Arena       *arena,
     }
 
     ProfScope("dump FUNC records") {
-      U64         count = 0;
-      RDI_Symbol *v     = rdi_table_from_name(rdi, Procedures, &count);
-      Rng1U64     range = lane_range(count);
+      U64         count            = 0;
+      RDI_Symbol *v                = rdi_table_from_name(rdi, Procedures, &count);
+      U64         scope_voff_count = 0;
+      U64        *scope_voffs      = rdi_table_from_name(rdi, ScopeVOffData, &scope_voff_count);
+      Rng1U64     range            = lane_range(count);
       for EachInRange(idx, range) {
-        // NOTE(rjf): breakpad does not support multiple voff ranges per procedure.
+        // Breakpad FUNC records carry a single contiguous range, so emit one
+        // FUNC + clipped line block per non-empty voff range of the procedure.
         String8List *out        = &p2b_shared->lane_func_dumps[lane_idx()];
         RDI_Symbol  *proc       = &v[idx];
         RDI_Scope   *root_scope = rdi_element_from_name_idx(rdi, Scopes, proc->root_scope_idx);
 
-        if (root_scope->voff_range_first >= root_scope->voff_range_opl) { continue; }
+        U64 voff_first = Min(root_scope->voff_range_first, scope_voff_count);
+        U64 voff_opl   = Min(root_scope->voff_range_opl, scope_voff_count);
+        if (voff_first + 1 >= voff_opl) { continue; }
 
-        RDIM_Rng1U64 voff_range = {
-          *rdi_element_from_name_idx(rdi, ScopeVOffData, root_scope->voff_range_first),
-          *rdi_element_from_name_idx(rdi, ScopeVOffData, root_scope->voff_range_opl - 1),
-        };
+        Temp    temp = temp_begin(scratch.arena);
+        String8 name = {0};
 
-        // dump function header
-        {
-          Temp temp = temp_begin(scratch.arena);
-          String8 name = {0};
-          if (str8_from_rdi_string_idx(rdi, proc->name_string_idx).size == 0) {
-            name = str8_from_rdi_string_idx(rdi, proc->link_name_string_idx);
-          }
+        for (U64 voff_idx = voff_first; voff_idx + 1 < voff_opl; voff_idx += 2) {
+          RDIM_Rng1U64 voff_range = {
+            scope_voffs[voff_idx + 0],
+            scope_voffs[voff_idx + 1],
+          };
+          if (voff_range.min >= voff_range.max) { continue; }
+
+          // dump function header
           if (name.size == 0) {
-            name = fully_qualified_str8_from_rdi_symbol(temp.arena, rdi, proc);
+            if (str8_from_rdi_string_idx(rdi, proc->name_string_idx).size == 0) {
+              name = str8_from_rdi_string_idx(rdi, proc->link_name_string_idx);
+            }
+            if (name.size == 0) {
+              name = fully_qualified_str8_from_rdi_symbol(temp.arena, rdi, proc);
+            }
           }
           str8_list_pushf(arena, out, "FUNC %I64x %I64x %I64x %S\n", voff_range.min, voff_range.max - voff_range.min, 0ull, name);
-          temp_end(temp);
-        }
 
-        // extract unit line table
-        RDI_Unit            *unit       = rdi_unit_from_voff(rdi, voff_range.min);
-        RDI_LineTable       *line_table = rdi_line_table_from_unit(rdi, unit);
-        RDI_ParsedLineTable  line_info  = {0};
-        rdi_parsed_from_line_table(rdi, line_table, &line_info);
+          // extract unit line table
+          RDI_Unit            *unit       = rdi_unit_from_voff(rdi, voff_range.min);
+          RDI_LineTable       *line_table = rdi_line_table_from_unit(rdi, unit);
+          RDI_ParsedLineTable  line_info  = {0};
+          rdi_parsed_from_line_table(rdi, line_table, &line_info);
 
-        // find the interval containing the function start
-        U64 first = rdi_line_info_idx_range_from_voff(&line_info, voff_range.min, 0);
-        if (first == max_U64) {
-          first = 0;
-          if (line_info.count > 0 && voff_range.min >= line_info.voffs[line_info.count - 1]) {
-            first = line_info.count - 1;
+          // find the interval containing the range start
+          U64 first = rdi_line_info_idx_range_from_voff(&line_info, voff_range.min, 0);
+          if (first == max_U64) {
+            first = 0;
+            if (line_info.count > 0 && voff_range.min >= line_info.voffs[line_info.count - 1]) {
+              first = line_info.count - 1;
+            }
+          }
+
+          // advance by index so empty intervals and sequence-end gaps cannot stop
+          // the rest of the range; only emit nonempty spans clipped to the FUNC
+          for (U64 line_info_idx = first > 0 ? first - 1 : 0;
+               line_info_idx < line_info.count && line_info.voffs[line_info_idx] < voff_range.max;
+               line_info_idx += 1) {
+            RDI_Line *line          = &line_info.lines[line_info_idx];
+            U64       line_voff_min = Max(line_info.voffs[line_info_idx], voff_range.min);
+            U64       line_voff_opl = Min(line_info.voffs[line_info_idx + 1], voff_range.max);
+            if (line->file_idx != 0 && line_voff_min < line_voff_opl) {
+              str8_list_pushf(arena, out, "%I64x %I64x %u %u\n",
+                              line_voff_min,
+                              line_voff_opl - line_voff_min,
+                              line->line_num,
+                              line->file_idx - 1);
+            }
           }
         }
-
-        // advance by index so empty intervals and sequence-end gaps cannot stop
-        // the rest of the function; only emit nonempty spans clipped to the FUNC
-        for (U64 line_info_idx = first > 0 ? first - 1 : 0;
-             line_info_idx < line_info.count && line_info.voffs[line_info_idx] < voff_range.max;
-             line_info_idx += 1) {
-          RDI_Line *line          = &line_info.lines[line_info_idx];
-          U64       line_voff_min = Max(line_info.voffs[line_info_idx], voff_range.min);
-          U64       line_voff_opl = Min(line_info.voffs[line_info_idx + 1], voff_range.max);
-          if (line->file_idx != 0 && line_voff_min < line_voff_opl) {
-            str8_list_pushf(arena, out, "%I64x %I64x %u %u\n",
-                            line_voff_min,
-                            line_voff_opl - line_voff_min,
-                            line->line_num,
-                            line->file_idx - 1);
-          }
-        }
+        temp_end(temp);
       }
     }
     lane_sync();
