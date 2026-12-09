@@ -1294,12 +1294,18 @@ rb_emit_breakpad(Arena       *arena,
     String8List  dump;
     String8List *lane_file_dumps;
     String8List *lane_func_dumps;
+    U64          source_file_count;
+    U32         *file_id_from_file_idx;
   } P2B_Shared;
   P2B_Shared *p2b_shared = 0;
   if (lane_idx() == 0) {
-    p2b_shared                  = push_array(arena, P2B_Shared, 1);
-    p2b_shared->lane_file_dumps = push_array(arena, String8List, lane_count());
-    p2b_shared->lane_func_dumps = push_array(arena, String8List, lane_count());
+    U64 source_file_count = 0;
+    rdi_table_from_name(rdi, SourceFiles, &source_file_count);
+    p2b_shared                        = push_array(arena, P2B_Shared, 1);
+    p2b_shared->lane_file_dumps       = push_array(arena, String8List, lane_count());
+    p2b_shared->lane_func_dumps       = push_array(arena, String8List, lane_count());
+    p2b_shared->source_file_count     = source_file_count;
+    p2b_shared->file_id_from_file_idx = push_array(scratch.arena, U32, source_file_count);
   }
   lane_sync_u64(&p2b_shared, 0);
 
@@ -1419,6 +1425,77 @@ rb_emit_breakpad(Arena       *arena,
   }
   lane_sync_u64(&module_valid, 0);
   if (module_valid) {
+    U64             source_file_count     = p2b_shared->source_file_count;
+    U32            *file_id_from_file_idx = p2b_shared->file_id_from_file_idx;
+    U64             proc_count            = 0;
+    RDI_Symbol     *procs                 = rdi_table_from_name(rdi, Procedures, &proc_count);
+    U64             scope_voff_count      = 0;
+    U64            *scope_voffs           = rdi_table_from_name(rdi, ScopeVOffData, &scope_voff_count);
+    Rng1U64         proc_range            = lane_range(proc_count);
+
+    ProfScope("mark referenced FILE records") {
+      U8 *lane_used = push_array(scratch.arena, U8, source_file_count);
+      for EachInRange(idx, proc_range) {
+        RDI_Symbol *proc       = &procs[idx];
+        RDI_Scope  *root_scope = rdi_element_from_name_idx(rdi, Scopes, proc->root_scope_idx);
+
+        U64 voff_first = Min(root_scope->voff_range_first, scope_voff_count);
+        U64 voff_opl   = Min(root_scope->voff_range_opl, scope_voff_count);
+        if (voff_first + 1 >= voff_opl) { continue; }
+
+        for (U64 voff_idx = voff_first; voff_idx + 1 < voff_opl; voff_idx += 2) {
+          RDIM_Rng1U64 voff_range = {
+            scope_voffs[voff_idx + 0],
+            scope_voffs[voff_idx + 1],
+          };
+          if (voff_range.min >= voff_range.max) { continue; }
+
+          RDI_Unit            *unit       = rdi_unit_from_voff(rdi, voff_range.min);
+          RDI_LineTable       *line_table = rdi_line_table_from_unit(rdi, unit);
+          RDI_ParsedLineTable  line_info  = {0};
+          rdi_parsed_from_line_table(rdi, line_table, &line_info);
+
+          U64 first = rdi_line_info_idx_range_from_voff(&line_info, voff_range.min, 0);
+          if (first == max_U64) {
+            first = 0;
+            if (line_info.count > 0 && voff_range.min >= line_info.voffs[line_info.count - 1]) {
+              first = line_info.count - 1;
+            }
+          }
+
+          for (U64 line_info_idx = first > 0 ? first - 1 : 0;
+               line_info_idx < line_info.count && line_info.voffs[line_info_idx] < voff_range.max;
+               line_info_idx += 1) {
+            RDI_Line *line          = &line_info.lines[line_info_idx];
+            U64       line_voff_min = Max(line_info.voffs[line_info_idx], voff_range.min);
+            U64       line_voff_opl = Min(line_info.voffs[line_info_idx + 1], voff_range.max);
+            if (line->file_idx != 0 && line->file_idx < source_file_count && line_voff_min < line_voff_opl) {
+              lane_used[line->file_idx] = 1;
+            }
+          }
+        }
+      }
+      for (U64 file_idx = 1; file_idx < source_file_count; file_idx += 1) {
+        if (lane_used[file_idx]) {
+          ins_atomic_u32_or(&file_id_from_file_idx[file_idx], 1u);
+        }
+      }
+    }
+    lane_sync();
+
+    if (lane_idx() == 0) ProfScope("assign dense FILE ids") {
+      U32 next_file_id = 0;
+      for (U64 file_idx = 1; file_idx < source_file_count; file_idx += 1) {
+        if (file_id_from_file_idx[file_idx] != 0) {
+          file_id_from_file_idx[file_idx] = next_file_id;
+          next_file_id += 1;
+        } else {
+          file_id_from_file_idx[file_idx] = max_U32;
+        }
+      }
+    }
+    lane_sync();
+
     ProfScope("dump FILE records") {
       if (strip_prefix.size != 0 && !char_is_slash(strip_prefix.str[strip_prefix.size - 1])) {
         strip_prefix = push_str8_cat(arena, strip_prefix, s("/"));
@@ -1428,26 +1505,23 @@ rb_emit_breakpad(Arena       *arena,
       if (count > 0) {
         Rng1U64 range = lane_range(count - 1);
         for EachInRange(idx, range) {
+          U32 file_id = file_id_from_file_idx[idx + 1];
+          if (file_id == max_U32) { continue; }
           Temp temp = temp_begin(scratch.arena);
           String8 src_path = str8_from_rdi_path_node_idx(temp.arena, rdi, v[idx + 1].file_path_node_idx);
           src_path = rb_breakpad_file_path(strip_prefix, src_path);
-          str8_list_pushf(arena, &p2b_shared->lane_file_dumps[lane_idx()], "FILE %I64u %S\n", idx, src_path);
+          str8_list_pushf(arena, &p2b_shared->lane_file_dumps[lane_idx()], "FILE %u %S\n", file_id, src_path);
           temp_end(temp);
         }
       }
     }
 
     ProfScope("dump FUNC records") {
-      U64         count            = 0;
-      RDI_Symbol *v                = rdi_table_from_name(rdi, Procedures, &count);
-      U64         scope_voff_count = 0;
-      U64        *scope_voffs      = rdi_table_from_name(rdi, ScopeVOffData, &scope_voff_count);
-      Rng1U64     range            = lane_range(count);
-      for EachInRange(idx, range) {
+      for EachInRange(idx, proc_range) {
         // Breakpad FUNC records carry a single contiguous range, so emit one
         // FUNC + clipped line block per non-empty voff range of the procedure.
         String8List *out        = &p2b_shared->lane_func_dumps[lane_idx()];
-        RDI_Symbol  *proc       = &v[idx];
+        RDI_Symbol  *proc       = &procs[idx];
         RDI_Scope   *root_scope = rdi_element_from_name_idx(rdi, Scopes, proc->root_scope_idx);
 
         U64 voff_first = Min(root_scope->voff_range_first, scope_voff_count);
@@ -1498,12 +1572,15 @@ rb_emit_breakpad(Arena       *arena,
             RDI_Line *line          = &line_info.lines[line_info_idx];
             U64       line_voff_min = Max(line_info.voffs[line_info_idx], voff_range.min);
             U64       line_voff_opl = Min(line_info.voffs[line_info_idx + 1], voff_range.max);
-            if (line->file_idx != 0 && line_voff_min < line_voff_opl) {
-              str8_list_pushf(arena, out, "%I64x %I64x %u %u\n",
-                              line_voff_min,
-                              line_voff_opl - line_voff_min,
-                              line->line_num,
-                              line->file_idx - 1);
+            if (line->file_idx != 0 && line->file_idx < source_file_count && line_voff_min < line_voff_opl) {
+              U32 file_id = file_id_from_file_idx[line->file_idx];
+              if (file_id != max_U32) {
+                str8_list_pushf(arena, out, "%I64x %I64x %u %u\n",
+                                line_voff_min,
+                                line_voff_opl - line_voff_min,
+                                line->line_num,
+                                file_id);
+              }
             }
           }
         }
