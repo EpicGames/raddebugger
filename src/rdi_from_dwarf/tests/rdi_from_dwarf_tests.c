@@ -204,6 +204,93 @@ Test(d2r_line_file_changes)
   arena_release(convert_arena);
 }
 
+Test(d2r_fold_inlined_lines)
+{
+  DW_Writer *writer = dw_writer_begin(DW_Format_32Bit, DW_Version_5, DW_CompUnitKind_Compile, Arch_x64);
+  DW_WriterFile *caller_file = dw_writer_new_file(writer, str8_lit("caller.c"));
+  DW_WriterFile *inline_file = dw_writer_new_file(writer, str8_lit("inline.h"));
+  DW_WriterFile *nested_file = dw_writer_new_file(writer, str8_lit("nested.h"));
+
+  dw_writer_tag_begin(writer, DW_TagKind_CompileUnit);
+  dw_writer_push_attrib_string(writer, DW_AttribKind_CompDir, str8_lit("c:/d2r"));
+  dw_writer_push_attrib_string(writer, DW_AttribKind_Name, str8_lit("caller.c"));
+  dw_writer_push_attrib_uint(writer, DW_AttribKind_Language, DW_Language_C);
+  dw_writer_push_attrib_line_ptr(writer, DW_AttribKind_StmtList, 0);
+
+  dw_writer_tag_begin(writer, DW_TagKind_SubProgram);
+  dw_writer_push_attrib_string(writer, DW_AttribKind_Name, str8_lit("outer"));
+  dw_writer_push_attrib_address(writer, DW_AttribKind_LowPc, 0x1010);
+  dw_writer_push_attrib_address(writer, DW_AttribKind_HighPc, 0x1040);
+
+  // Top-level inline [0x1018, 0x1030) called at caller.c:50 with a nested inline [0x1020, 0x1028)
+  dw_writer_tag_begin(writer, DW_TagKind_InlinedSubroutine);
+  dw_writer_push_attrib_address(writer, DW_AttribKind_LowPc, 0x1018);
+  dw_writer_push_attrib_address(writer, DW_AttribKind_HighPc, 0x1030);
+  dw_writer_push_attrib_uint(writer, DW_AttribKind_CallFile, caller_file->file_idx);
+  dw_writer_push_attrib_uint(writer, DW_AttribKind_CallLine, 50);
+
+  dw_writer_tag_begin(writer, DW_TagKind_InlinedSubroutine);
+  dw_writer_push_attrib_address(writer, DW_AttribKind_LowPc, 0x1020);
+  dw_writer_push_attrib_address(writer, DW_AttribKind_HighPc, 0x1028);
+  dw_writer_push_attrib_uint(writer, DW_AttribKind_CallFile, inline_file->file_idx);
+  dw_writer_push_attrib_uint(writer, DW_AttribKind_CallLine, 200);
+  dw_writer_tag_end(writer);
+
+  dw_writer_tag_end(writer); // outer inline
+  dw_writer_tag_end(writer); // subprogram
+  dw_writer_tag_end(writer); // compile unit
+
+  dw_writer_line_emit(writer, caller_file, 49, 0, 0x1010);
+  dw_writer_line_emit(writer, inline_file, 100, 0, 0x1018);
+  dw_writer_line_emit(writer, nested_file, 300, 0, 0x1020);
+  dw_writer_line_emit(writer, inline_file, 101, 0, 0x1028);
+  dw_writer_line_emit(writer, caller_file, 51, 0, 0x1030);
+  dw_writer_line_set_address(writer, 0x1040);
+  dw_writer_line_end_sequence(writer);
+
+  DW_Raw raw = dw_input_from_writer_sections(arena, writer);
+  dw_writer_end(&writer);
+
+  // With fold_inlined_lines=0, raw innermost lines are preserved.
+  {
+    Arena *convert_arena = arena_alloc();
+    RDIM_BakeParams result = d2rt_convert_lines(convert_arena, raw);
+    RDIM_LineTable *table = &result.line_tables.first->v[0];
+    TestCheck(table->seq_count == 5 && table->line_count == 5);
+    arena_release(convert_arena);
+  }
+
+  // With fold_inlined_lines=1, all three inlined rows fold to caller.c:50.
+  {
+    Arena *convert_arena = arena_alloc();
+    D2R_ConvertParams params = {0};
+    params.exe_name           = str8_lit("line_test");
+    params.arch               = Arch_x64;
+    params.base_vaddr         = 0x1000;
+    params.raw                = raw;
+    params.subset_flags       = RDIM_SubsetFlag_All;
+    params.deterministic      = 1;
+    params.fold_inlined_lines = 1;
+    RDIM_BinarySection *section = rdim_binary_section_list_push(convert_arena, &params.binary_sections);
+    section->name     = str8_lit(".text");
+    section->voff_opl = 0x1000;
+
+    U64 broadcast_memory = 0;
+    LaneCtx convert_lane_ctx = {0, 1, {0}, &broadcast_memory};
+    LaneCtx restore_lane_ctx = lane_ctx(convert_lane_ctx);
+    RDIM_BakeParams result = d2r_convert(convert_arena, &params);
+    lane_ctx(restore_lane_ctx);
+
+    TestCheck(result.line_tables.total_count == 1 && result.line_tables.first != 0);
+    RDIM_LineTable *table = &result.line_tables.first->v[0];
+    TestCheck(table->seq_count == 1 && table->line_count == 3);
+    U64 expected_voffs[] = {0x10, 0x18, 0x30, 0x40};
+    U32 expected_lines[] = {49, 50, 51};
+    TestCheck(d2rt_line_sequence_matches(&table->first_seq->v, str8_lit("c:/d2r/caller.c"), expected_voffs, expected_lines, ArrayCount(expected_lines)));
+    arena_release(convert_arena);
+  }
+}
+
 SkippedTest(d2r_regressions)
 {
   String8 radbin_path = test_build_exe_path(arena, s("radbin"));

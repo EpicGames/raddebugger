@@ -2131,6 +2131,7 @@ rb_thread_entry_point(void *p)
           dwarf_convert_params->deterministic      = cmd_line_has_flag(cmdline, s("deterministic"));
           dwarf_convert_params->skip_exe_hash      = breakpad_subset;
           dwarf_convert_params->single_symbol_name = breakpad_subset;
+          dwarf_convert_params->fold_inlined_lines = output_kind == RB_OutputKind_Breakpad;
 
           switch (exe_file->format) {
           case RB_FileFormat_PE: {

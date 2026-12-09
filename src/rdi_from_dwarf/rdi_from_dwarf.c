@@ -70,6 +70,57 @@ d2r_unique_tag_node_is_less_than(D2R_UniqueTagNode **l, D2R_UniqueTagNode **r)
   return is_less_than;
 }
 
+typedef struct D2R_InlineCallSiteRange
+{
+  U64           voff_min;
+  U64           voff_max;
+  RDIM_SrcFile *call_file;
+  U32           call_line;
+} D2R_InlineCallSiteRange;
+
+typedef struct D2R_InlineCallSiteRangeChunk D2R_InlineCallSiteRangeChunk;
+struct D2R_InlineCallSiteRangeChunk
+{
+  D2R_InlineCallSiteRangeChunk *next;
+  D2R_InlineCallSiteRange      *v;
+  U64                           count;
+  U64                           cap;
+};
+
+typedef struct D2R_InlineCallSiteRangeList
+{
+  D2R_InlineCallSiteRangeChunk *first;
+  D2R_InlineCallSiteRangeChunk *last;
+  U64                           total_count;
+} D2R_InlineCallSiteRangeList;
+
+internal B32
+d2r_inline_call_site_range_is_before(void *a, void *b)
+{
+  D2R_InlineCallSiteRange *l = (D2R_InlineCallSiteRange *)a;
+  D2R_InlineCallSiteRange *r = (D2R_InlineCallSiteRange *)b;
+  return l->voff_min < r->voff_min || (l->voff_min == r->voff_min && l->voff_max < r->voff_max);
+}
+
+internal D2R_InlineCallSiteRange *
+d2r_inline_call_site_find(D2R_InlineCallSiteRange *ranges, U64 count, U64 voff) // lower bound
+{
+  U64 lo = 0;
+  U64 hi = count;
+  while (lo < hi) {
+    U64 mid = lo + (hi - lo) / 2;
+    if (ranges[mid].voff_max <= voff) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo < count && ranges[lo].voff_min <= voff && voff < ranges[lo].voff_max) {
+    return &ranges[lo];
+  }
+  return 0;
+}
+
 internal void
 d2r_collect_tag_attributes(Arena *arena,
                            D2R_CommonAttribs *attribs,
@@ -342,6 +393,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
   B32 make_source_line_maps = !!(params->subset_flags & RDIM_SubsetFlag_SourceLineMaps);
   B32 make_line_tables      = !!(params->subset_flags & RDIM_SubsetFlag_LineInfo) || make_source_line_maps;
   B32 make_inline_sites     = make_procedures && make_scopes && !!(params->subset_flags & RDIM_SubsetFlag_InlineLineInfo);
+  B32 fold_inlined_lines    = make_line_tables && params->fold_inlined_lines;
  
   // detect address-only output (Breakpad/stripped) and skip procedures without valid ranges
   B32 prune_dead_output = (make_procedures && make_namespaces &&
@@ -711,20 +763,18 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
     lane_sync();
   }
   
-  RDIM_SrcFileChunkList    *all_src_files    = 0;
-  RDIM_LineTableChunkList  *all_line_tables  = 0;
-  RDIM_LineTable          **unit_line_tables = 0;
+  typedef struct UnitSrcFileMap {
+    RDIM_SrcFile **v;
+  } UnitSrcFileMap;
+  UnitSrcFileMap           *unit_src_file_maps = 0;
+  RDIM_SrcFileChunkList    *all_src_files      = 0;
+  RDIM_LineTableChunkList  *all_line_tables    = 0;
+  RDIM_LineTable          **unit_line_tables   = 0;
   if(make_line_tables)
   {
     ////////////////////////////
     //- rjf: deduplicate all source files
     //
-    typedef struct UnitSrcFileMap UnitSrcFileMap;
-    struct UnitSrcFileMap
-    {
-      RDIM_SrcFile **v;
-    };
-    UnitSrcFileMap *unit_src_file_maps = 0;
     ProfScope("deduplicate all source files") if(lane_idx() == 0)
     {
       Temp scratch2 = scratch_begin(&scratch.arena, 1);
@@ -813,291 +863,6 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
     }
     lane_sync_u64(&all_src_files, 0);
     lane_sync_u64(&unit_src_file_maps, 0);
-
-    ////////////////////////////
-    //- rjf: parse each unit's line info; produce line tables
-    //
-    RDIM_LineTableChunkList *unit_line_table_chunk_lists = 0;
-    ProfScope("parse each unit's line info; produce line tables")
-    {
-      //- rjf: prep outputs
-      typedef struct LineSeqChunk LineSeqChunk;
-      struct LineSeqChunk
-      {
-        LineSeqChunk *next;
-        U64 *voffs;
-        U32 *line_nums;
-        U16 *col_nums;
-        U64 line_count;
-        U64 line_cap;
-      };
-      typedef struct FileSeqNode FileSeqNode;
-      struct FileSeqNode
-      {
-        FileSeqNode *next;
-        RDIM_SrcFile *src_file;
-        RDIM_SrcFileLineMapFragment *first_line_map_fragment;
-        RDIM_SrcFileLineMapFragment *last_line_map_fragment;
-      };
-      typedef struct FileSeqMap FileSeqMap;
-      struct FileSeqMap
-      {
-        U64 slots_count;
-        FileSeqNode **slots;
-      };
-      FileSeqMap *unit_file_seq_maps = 0;
-      if(lane_idx() == 0)
-      {
-        unit_line_table_chunk_lists = push_array(scratch.arena, RDIM_LineTableChunkList, unit_count);
-        unit_line_tables = push_array(scratch.arena, RDIM_LineTable *, unit_count);
-        if(make_source_line_maps)
-        {
-          unit_file_seq_maps = push_array(scratch.arena, FileSeqMap, unit_count);
-        }
-      }
-      lane_sync_u64(&unit_line_table_chunk_lists, 0);
-      lane_sync_u64(&unit_line_tables, 0);
-      lane_sync_u64(&unit_file_seq_maps, 0);
-
-      //- rjf: wide per-unit parse
-      U64 unit_take_idx = 0;
-      U64 *unit_take_idx_ptr = &unit_take_idx;
-      lane_sync_u64(&unit_take_idx_ptr, 0);
-      for(;;)
-      {
-        //- rjf: take unit
-        U64 unit_idx = ins_atomic_u64_inc_eval(unit_take_idx_ptr) - 1;
-        if(unit_idx >= unit_count)
-        {
-          break;
-        }
-        Temp scratch2 = scratch_begin(&scratch.arena, 1);
-
-        //- rjf: unpack unit info
-        DW2_LineTableHeader *line_table_header = &unit_line_table_headers[unit_idx];
-        RDIM_LineTableChunkList *dst_line_tables = &unit_line_table_chunk_lists[unit_idx];
-        DW2_Tag *unit_root_tag = &unit_root_tags[unit_idx];
-        DW2_Attrib *stmt_list = dw2_attrib_from_kind(unit_root_tag, DW_AttribKind_StmtList);
-        U64 line_info_off = stmt_list->val.u128.u64[0];
-        String8 all_line_info_data = raw->sec[DW_SectionKind_Line].data;
-        String8 unit_line_table_data = str8_substr(all_line_info_data, r1u64(line_table_header->line_program_off, line_info_off + line_table_header->total_unit_data_size));
-
-        //- rjf: build unit's line table
-        RDIM_LineTable *dst_line_table = rdim_line_table_chunk_list_push(arena, dst_line_tables, 1);
-        unit_line_tables[unit_idx] = dst_line_table;
-
-        //- rjf: set up per-unit file sequence map
-        if(make_source_line_maps)
-        {
-          unit_file_seq_maps[unit_idx].slots_count = line_table_header->files.count + 1;
-          unit_file_seq_maps[unit_idx].slots = push_array(scratch.arena, FileSeqNode *, unit_file_seq_maps[unit_idx].slots_count);
-        }
-
-        //- rjf: set up vm registers
-        DW2_LineVM vm = dw2_line_vm_init(line_table_header);
-
-        //- rjf: run the line opcode program
-        RDIM_SrcFile *line_seq_src_file = 0;
-        LineSeqChunk *first_line_seq_chunk = 0;
-        LineSeqChunk *last_line_seq_chunk = 0;
-        U64 total_line_seq_count = 0;
-        for(;;)
-        {
-          B32 stepped = dw2_line_vm_step(line_table_header, unit_line_table_data, &vm);
-          DW2_LineVMRegs vm_regs = vm.regs;
-          B32 address_can_rebase = vm_regs.address >= base_vaddr;
-          
-          // below-base tombstones must not wrap into high virtual offsets; a
-          // run with an invalid endpoint cannot be emitted as a valid range
-          if( ! address_can_rebase && (vm.emit_row || vm_regs.end_sequence || !stepped))
-          {
-            first_line_seq_chunk = last_line_seq_chunk = 0;
-            total_line_seq_count = 0;
-            line_seq_src_file = 0;
-          }
-
-          //- rjf: map file index -> rdim src file
-          RDIM_SrcFile *src_file = 0;
-          if(vm_regs.file_index < line_table_header->files.count)
-          {
-            src_file = unit_src_file_maps[unit_idx].v[vm_regs.file_index];
-          }
-
-          // line sequence terminated -> emit
-          B32 emitted_file_change = vm.emit_row && src_file != line_seq_src_file && first_line_seq_chunk != 0;
-          if(line_seq_src_file != 0 && (vm_regs.end_sequence || emitted_file_change || !stepped))
-          {
-            // rjf: combine voffs/lines/cols
-            U64 seq_line_count = total_line_seq_count;
-            U64 *seq_voffs = push_array(arena, U64, seq_line_count+1);
-            U32 *seq_lines = push_array(arena, U32, seq_line_count);
-            U16 *seq_cols = push_array(arena, U16, 2*seq_line_count);
-            {
-              U64 voff_idx = 0;
-              U64 line_idx = 0;
-              U64 col_idx = 0;
-              for(LineSeqChunk *c = first_line_seq_chunk; c != 0; c = c->next)
-              {
-                MemoryCopy(seq_voffs + voff_idx, c->voffs, sizeof(c->voffs[0]) * c->line_count);
-                MemoryCopy(seq_lines + line_idx, c->line_nums, sizeof(c->line_nums[0]) * c->line_count);
-                MemoryCopy(seq_cols + col_idx, c->col_nums, sizeof(c->col_nums[0]) * 2 * c->line_count);
-                voff_idx += c->line_count;
-                line_idx += c->line_count;
-                col_idx += 2*c->line_count;
-              }
-              seq_voffs[seq_line_count] = vm_regs.address - base_vaddr;
-            }
-
-            // rjf: push sequence to line table
-            RDIM_LineSequence *seq = rdim_line_table_push_sequence(arena, dst_line_tables, dst_line_table, line_seq_src_file, seq_voffs, seq_lines, seq_cols, seq_line_count);
-
-            if(make_source_line_maps)
-            {
-              // rjf: map src file -> file seq node
-              FileSeqNode *file_seq_n = 0;
-              {
-                U64 hash = u64_hash_from_str8(str8_struct(&line_seq_src_file));
-                U64 slot_idx = hash%unit_file_seq_maps[unit_idx].slots_count;
-                for(FileSeqNode *n = unit_file_seq_maps[unit_idx].slots[slot_idx]; n != 0; n = n->next)
-                {
-                  if(n->src_file == line_seq_src_file)
-                  {
-                    file_seq_n = n;
-                    break;
-                  }
-                }
-                if(file_seq_n == 0)
-                {
-                  file_seq_n = push_array(scratch.arena, FileSeqNode, 1);
-                  SLLStackPush(unit_file_seq_maps[unit_idx].slots[slot_idx], file_seq_n);
-                  file_seq_n->src_file = line_seq_src_file;
-                }
-              }
-
-              // rjf: record sequence in file seq node
-              {
-                RDIM_SrcFileLineMapFragment *f = push_array(scratch.arena, RDIM_SrcFileLineMapFragment, 1);
-                SLLQueuePush(file_seq_n->first_line_map_fragment, file_seq_n->last_line_map_fragment, f);
-                f->seq = seq;
-              }
-            }
-
-            // rjf: reset
-            first_line_seq_chunk = last_line_seq_chunk = 0;
-            total_line_seq_count = 0;
-            line_seq_src_file = 0;
-          }
-          if(!stepped)
-          {
-            break;
-          }
-
-          //- rjf: emit lines
-          if(vm.emit_row && !vm_regs.end_sequence && vm_regs.address != 0 && address_can_rebase)
-          {
-            // rjf: grab the last emitted line info
-            U32 last_line = 0;
-            U16 last_col = 0;
-            B32 has_last_line = last_line_seq_chunk != 0 && last_line_seq_chunk->line_count > 0;
-            if(has_last_line)
-            {
-              last_line = last_line_seq_chunk->line_nums[last_line_seq_chunk->line_count-1];
-              last_col = last_line_seq_chunk->col_nums[last_line_seq_chunk->line_count-1];
-            }
-
-            // rjf: determine if we need a new line
-            //
-            // TODO(rjf): in some cases this can trigger w/ DWARF due to columnar changes;
-            // we need to adjust this when we want to start correctly supporting columnar
-            // line info / stepping
-            //
-            B32 need_new_line = !has_last_line || last_line != (U32)vm_regs.line;
-
-            // rjf: need new line -> grab chunk
-            LineSeqChunk *chunk = last_line_seq_chunk;
-            if(need_new_line && (chunk == 0 || chunk->line_count >= chunk->line_cap))
-            {
-              chunk = push_array(scratch2.arena, LineSeqChunk, 1);
-              SLLQueuePush(first_line_seq_chunk, last_line_seq_chunk, chunk);
-              chunk->line_cap  = 64;
-              chunk->voffs     = push_array(scratch2.arena, U64, chunk->line_cap + 1);
-              chunk->line_nums = push_array(scratch2.arena, U32, chunk->line_cap);
-              chunk->col_nums  = push_array(scratch2.arena, U16, 2*chunk->line_cap);
-            }
-
-            // rjf: need new line -> push
-            if(need_new_line)
-            {
-              U64 chunk_line_idx = chunk->line_count;
-              chunk->voffs[chunk_line_idx] = vm_regs.address - base_vaddr;
-              chunk->line_nums[chunk_line_idx] = (U32)vm_regs.line;
-              chunk->col_nums[chunk_line_idx] = (U16)vm_regs.column;
-              chunk->line_count += 1;
-              total_line_seq_count += 1;
-              line_seq_src_file = src_file;
-              // NOTE(rjf): use for comparing against llvm-dwarfdump --debug-line
-#if 0
-              printf("0x%016I64x %6i %6i %6i %3i %13I64x %7i %s%s%s%s\n",
-                     vm_regs.address,
-                     (int)vm_regs.line,
-                     (int)vm_regs.column,
-                     (int)vm_regs.file_index,
-                     (int)vm_regs.isa,
-                     vm_regs.discriminator,
-                     (int)vm_regs.vliw_op_index,
-                     vm_regs.is_stmt ? " is_stmt" : "",
-                     vm_regs.prologue_end ? " prologue_end" : "",
-                     vm_regs.epilogue_begin ? " epilogue_begin" : "",
-                     vm_regs.end_sequence ? " end_sequence" : "");
-#endif
-            }
-          }
-        }
-
-        scratch_end(scratch2);
-      }
-      lane_sync();
-
-      //- rjf: equip source files with their fragments
-      //
-      // TODO(rjf): this can *almost* be wide, but we are relying on a few top-level
-      // summations inside the RDIM_SrcFileChunkList when we push a sequence to a src
-      // file. if we just summed those later when baking (probably fine), then this
-      // could go wide across all src files, which would be very nice. just lane-0ing
-      // for now. when possible, we can probably do the same thing in PDB too.
-      //
-      if(make_source_line_maps && lane_idx() == 0)
-      {
-        for EachIndex(unit_idx, unit_count)
-        {
-          FileSeqMap *file_seq_map = &unit_file_seq_maps[unit_idx];
-          for EachIndex(slot_idx, file_seq_map->slots_count)
-          {
-            for(FileSeqNode *n = file_seq_map->slots[slot_idx]; n != 0; n = n->next)
-            {
-              for(RDIM_SrcFileLineMapFragment *f = n->first_line_map_fragment; f != 0; f = f->next)
-              {
-                rdim_src_file_push_line_sequence(arena, all_src_files, n->src_file, f->seq);
-              }
-            }
-          }
-        }
-      }
-      lane_sync();
-    }
-
-    ////////////////////////////
-    //- rjf: join all line tables
-    //
-    if(lane_idx() == 0)
-    {
-      all_line_tables = push_array(scratch.arena, RDIM_LineTableChunkList, 1);
-      for EachIndex(unit_idx, unit_count)
-      {
-        rdim_line_table_chunk_list_concat_in_place(all_line_tables, &unit_line_table_chunk_lists[unit_idx]);
-      }
-    }
-    lane_sync_u64(&all_line_tables, 0);
   }
   
   ////////////////////////////
@@ -3259,7 +3024,6 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         // TODO(rjf): dst_unit->archive_file  = ???;
         dst_unit->build_path    = unit_comp_dir;
         dst_unit->language      = unit_lang;
-        dst_unit->line_table    = make_line_tables ? unit_line_tables[unit_idx] : 0;
         dst_unit->voff_ranges   = unit_voff_ranges;
       }
     }
@@ -3292,6 +3056,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
     RDIM_ScopeChunkList scopes;
     RDIM_InlineSiteChunkList inline_sites;
     RDIM_NamespaceChunkList namespaces;
+    D2R_InlineCallSiteRangeList inline_call_sites;
     D2R_NameNode *first_name_node;
     D2R_NameNode *last_name_node;
     U64 name_node_count;
@@ -3314,6 +3079,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
       String8                name;
       U64                    name_ref_offs[3];
       RDIM_LocationCaseList  framebase_location_cases;
+      B32                    in_inlined_subroutine;
     };
     D2R_ParentNode *free_parent = 0;
 
@@ -3394,9 +3160,14 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           ////////////////////////
           //- rjf: unpack ranges
           //
+          B32 is_top_level_inline = (fold_inlined_lines &&
+                                     tag.kind == DW_TagKind_InlinedSubroutine &&
+                                     top_parent != 0 &&
+                                     !top_parent->in_inlined_subroutine);
           RDIM_Rng1U64List ranges = {0};
           if(!prune_dead_output ||
              (tag.kind == DW_TagKind_SubProgram && !is_decl) ||
+             is_top_level_inline ||
              (make_scopes && tag.kind == DW_TagKind_LexicalBlock && top_parent != 0 && top_parent->scope != 0))
           {
             Temp range_temp = temp_begin(temp.arena);
@@ -3421,6 +3192,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
               rng1u64_list_push(range_temp.arena, &tag_ranges, (Rng1U64){vaddr_min, vaddr_opl});
             }
 
+            Arena *range_arena = is_top_level_inline ? scratch2.arena : arena;
             for EachNode(n, Rng1U64Node, tag_ranges.first) {
               // discard linker tombstones and invalid absolute ranges before rebasing
               if (n->v.min == 0 || n->v.min < base_vaddr || n->v.min >= n->v.max ||
@@ -3428,7 +3200,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                    (n->v.min < acceptable_vaddr_range.min || n->v.max > acceptable_vaddr_range.max))) {
                 continue;
               }
-              rdim_rng1u64_list_push(arena, &ranges, (RDIM_Rng1U64){n->v.min - base_vaddr, n->v.max - base_vaddr});
+              rdim_rng1u64_list_push(range_arena, &ranges, (RDIM_Rng1U64){n->v.min - base_vaddr, n->v.max - base_vaddr});
             }
 
             temp_end(range_temp);
@@ -4309,6 +4081,52 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             //- rjf: inline site
             case DW_TagKind_InlinedSubroutine:
             {
+              if(is_top_level_inline && ranges.count != 0)
+              {
+                // DW_AT_call_file / DW_AT_call_line live directly on the inlined_subroutine DIE.
+                B32 has_call_file = 0;
+                U64 call_file_idx = 0;
+                U32 call_line     = 0;
+                for EachNode(a, DW2_AttribNode, tag.attribs.first)
+                {
+                  if(a->v.attrib_kind == DW_AttribKind_CallFile)
+                  {
+                    has_call_file = 1;
+                    call_file_idx = a->v.val.u128.u64[0];
+                  }
+                  else if(a->v.attrib_kind == DW_AttribKind_CallLine)
+                  {
+                    call_line = (U32)a->v.val.u128.u64[0];
+                  }
+                }
+                DW2_LineTableHeader *hdr = &unit_line_table_headers[unit_idx];
+                RDIM_SrcFile *call_file = 0;
+                if(has_call_file && call_file_idx < hdr->files.count)
+                {
+                  call_file = unit_src_file_maps[unit_idx].v[call_file_idx];
+                }
+                if(call_file != 0)
+                {
+                  for EachNode(rn, RDIM_Rng1U64Node, ranges.first)
+                  {
+                    D2R_InlineCallSiteRangeChunk *chunk = dst_artifacts->inline_call_sites.last;
+                    if(chunk == 0 || chunk->count >= chunk->cap)
+                    {
+                      chunk = push_array(scratch.arena, D2R_InlineCallSiteRangeChunk, 1);
+                      chunk->cap = 256;
+                      chunk->v = push_array_no_zero(scratch.arena, D2R_InlineCallSiteRange, chunk->cap);
+                      SLLQueuePush(dst_artifacts->inline_call_sites.first, dst_artifacts->inline_call_sites.last, chunk);
+                    }
+                    chunk->v[chunk->count++] = (D2R_InlineCallSiteRange){
+                      .voff_min  = rn->v.min,
+                      .voff_max  = rn->v.max,
+                      .call_file = call_file,
+                      .call_line = call_line,
+                    };
+                    dst_artifacts->inline_call_sites.total_count += 1;
+                  }
+                }
+              }
               if(make_inline_sites)
               {
                 // TODO(rjf)
@@ -4595,8 +4413,10 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             n->scope               = new_scope_open ? new_scope_open : top_parent ? top_parent->scope : 0;
             n->container_type      = new_scope_open ? 0 : container_type;
             n->container_namespace = new_scope_open ? 0 : container_namespace;
-            n->name_context        = name_context;
-            n->name                = name;
+            n->name_context          = name_context;
+            n->name                  = name;
+            n->in_inlined_subroutine = (tag.kind == DW_TagKind_InlinedSubroutine) ||
+                                       (tag.kind != DW_TagKind_SubProgram && top_parent != 0 && top_parent->in_inlined_subroutine);
             MemoryCopy(n->name_ref_offs, name_ref_offs, sizeof(n->name_ref_offs));
             if(framebase_attrib != &dw2_attrib_nil)
             {
@@ -4654,8 +4474,14 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
   ////////////////////////////
   //- rjf: join all symbols from all sub-unit works into their units
   //
+  D2R_InlineCallSiteRangeList *unit_inline_call_sites = 0;
   ProfScope("join all symbols from all sub-unit works into their units")
   {
+    if(lane_idx() == 0 && fold_inlined_lines)
+    {
+      unit_inline_call_sites = push_array(scratch.arena, D2R_InlineCallSiteRangeList, unit_count);
+    }
+    lane_sync_u64(&unit_inline_call_sites, 0);
     U64 unit_take_idx_ = 0;
     U64 *unit_take_idx_ptr = &unit_take_idx_;
     lane_sync_u64(&unit_take_idx_ptr, 0);
@@ -4677,10 +4503,345 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           rdim_symbol_chunk_list_concat_in_place(&dst_unit->procedures, &sub_unit_work_artifacts[work_idx].procedures);
           rdim_scope_chunk_list_concat_in_place(&dst_unit->scopes, &sub_unit_work_artifacts[work_idx].scopes);
           rdim_inline_site_chunk_list_concat_in_place(&dst_unit->inline_sites, &sub_unit_work_artifacts[work_idx].inline_sites);
+          if(fold_inlined_lines && sub_unit_work_artifacts[work_idx].inline_call_sites.total_count != 0)
+          {
+            D2R_InlineCallSiteRangeList *dst = &unit_inline_call_sites[unit_idx];
+            D2R_InlineCallSiteRangeList *src = &sub_unit_work_artifacts[work_idx].inline_call_sites;
+            if(dst->last == 0)
+            {
+              dst->first = src->first;
+              dst->last  = src->last;
+            }
+            else
+            {
+              dst->last->next = src->first;
+              dst->last       = src->last;
+            }
+            dst->total_count += src->total_count;
+          }
         }
       }
     }
     lane_sync();
+  }
+
+  ////////////////////////////
+  //- rjf: parse each unit's line info; produce line tables
+  //
+  if(make_line_tables)
+  {
+    RDIM_LineTableChunkList *unit_line_table_chunk_lists = 0;
+    ProfScope("parse each unit's line info; produce line tables")
+    {
+      //- rjf: prep outputs
+      typedef struct LineSeqChunk LineSeqChunk;
+      struct LineSeqChunk
+      {
+        LineSeqChunk *next;
+        U64 *voffs;
+        U32 *line_nums;
+        U16 *col_nums;
+        U64 line_count;
+        U64 line_cap;
+      };
+      typedef struct FileSeqNode FileSeqNode;
+      struct FileSeqNode
+      {
+        FileSeqNode *next;
+        RDIM_SrcFile *src_file;
+        RDIM_SrcFileLineMapFragment *first_line_map_fragment;
+        RDIM_SrcFileLineMapFragment *last_line_map_fragment;
+      };
+      typedef struct FileSeqMap FileSeqMap;
+      struct FileSeqMap
+      {
+        U64 slots_count;
+        FileSeqNode **slots;
+      };
+      FileSeqMap *unit_file_seq_maps = 0;
+      if(lane_idx() == 0)
+      {
+        unit_line_table_chunk_lists = push_array(scratch.arena, RDIM_LineTableChunkList, unit_count);
+        unit_line_tables = push_array(scratch.arena, RDIM_LineTable *, unit_count);
+        if(make_source_line_maps)
+        {
+          unit_file_seq_maps = push_array(scratch.arena, FileSeqMap, unit_count);
+        }
+      }
+      lane_sync_u64(&unit_line_table_chunk_lists, 0);
+      lane_sync_u64(&unit_line_tables, 0);
+      lane_sync_u64(&unit_file_seq_maps, 0);
+
+      //- rjf: wide per-unit parse
+      U64 unit_take_idx = 0;
+      U64 *unit_take_idx_ptr = &unit_take_idx;
+      lane_sync_u64(&unit_take_idx_ptr, 0);
+      for(;;)
+      {
+        //- rjf: take unit
+        U64 unit_idx = ins_atomic_u64_inc_eval(unit_take_idx_ptr) - 1;
+        if(unit_idx >= unit_count)
+        {
+          break;
+        }
+        Temp scratch2 = scratch_begin(&scratch.arena, 1);
+
+        //- rjf: unpack unit info
+        DW2_LineTableHeader *line_table_header = &unit_line_table_headers[unit_idx];
+        RDIM_LineTableChunkList *dst_line_tables = &unit_line_table_chunk_lists[unit_idx];
+        DW2_Tag *unit_root_tag = &unit_root_tags[unit_idx];
+        DW2_Attrib *stmt_list = dw2_attrib_from_kind(unit_root_tag, DW_AttribKind_StmtList);
+        U64 line_info_off = stmt_list->val.u128.u64[0];
+        String8 all_line_info_data = raw->sec[DW_SectionKind_Line].data;
+        String8 unit_line_table_data = str8_substr(all_line_info_data, r1u64(line_table_header->line_program_off, line_info_off + line_table_header->total_unit_data_size));
+
+        // flatten & sort unit's top-level inline call-site ranges when folding inlined lines
+        D2R_InlineCallSiteRange *inline_ranges       = 0;
+        U64                      inline_ranges_count = 0;
+        if(fold_inlined_lines && unit_inline_call_sites[unit_idx].total_count != 0)
+        {
+          inline_ranges_count = unit_inline_call_sites[unit_idx].total_count;
+          inline_ranges = push_array_no_zero(scratch2.arena, D2R_InlineCallSiteRange, inline_ranges_count);
+          U64 dst_idx = 0;
+          for EachNode(c, D2R_InlineCallSiteRangeChunk, unit_inline_call_sites[unit_idx].first)
+          {
+            MemoryCopy(inline_ranges + dst_idx, c->v, sizeof(c->v[0]) * c->count);
+            dst_idx += c->count;
+          }
+          if(inline_ranges_count > 1)
+          {
+            radsort(inline_ranges, inline_ranges_count, d2r_inline_call_site_range_is_before);
+          }
+        }
+
+        //- rjf: build unit's line table
+        RDIM_LineTable *dst_line_table = rdim_line_table_chunk_list_push(arena, dst_line_tables, 1);
+        unit_line_tables[unit_idx] = dst_line_table;
+        unit_from_idx_map[unit_idx]->line_table = dst_line_table;
+
+        //- rjf: set up per-unit file sequence map
+        if(make_source_line_maps)
+        {
+          unit_file_seq_maps[unit_idx].slots_count = line_table_header->files.count + 1;
+          unit_file_seq_maps[unit_idx].slots = push_array(scratch.arena, FileSeqNode *, unit_file_seq_maps[unit_idx].slots_count);
+        }
+
+        //- rjf: set up vm registers
+        DW2_LineVM vm = dw2_line_vm_init(line_table_header);
+
+        //- rjf: run the line opcode program
+        RDIM_SrcFile *line_seq_src_file = 0;
+        LineSeqChunk *first_line_seq_chunk = 0;
+        LineSeqChunk *last_line_seq_chunk = 0;
+        U64 total_line_seq_count = 0;
+        for(;;)
+        {
+          B32 stepped = dw2_line_vm_step(line_table_header, unit_line_table_data, &vm);
+          DW2_LineVMRegs vm_regs = vm.regs;
+          B32 address_can_rebase = vm_regs.address >= base_vaddr;
+          
+          // below-base tombstones must not wrap into high virtual offsets; a
+          // run with an invalid endpoint cannot be emitted as a valid range
+          if( ! address_can_rebase && (vm.emit_row || vm_regs.end_sequence || !stepped))
+          {
+            first_line_seq_chunk = last_line_seq_chunk = 0;
+            total_line_seq_count = 0;
+            line_seq_src_file = 0;
+          }
+
+          //- rjf: map file index -> rdim src file
+          RDIM_SrcFile *src_file = 0;
+          if(vm_regs.file_index < line_table_header->files.count)
+          {
+            src_file = unit_src_file_maps[unit_idx].v[vm_regs.file_index];
+          }
+          // rewrite inlined rows to the outermost call-site when enabled
+          U32 row_line = (U32)vm_regs.line;
+          if(inline_ranges_count != 0 && vm.emit_row && !vm_regs.end_sequence && vm_regs.address != 0 && address_can_rebase)
+          {
+            D2R_InlineCallSiteRange *call_site = d2r_inline_call_site_find(inline_ranges, inline_ranges_count, vm_regs.address - base_vaddr);
+            if(call_site != 0)
+            {
+              src_file = call_site->call_file;
+              row_line = call_site->call_line;
+            }
+          }
+
+          // line sequence terminated -> emit
+          B32 emitted_file_change = vm.emit_row && src_file != line_seq_src_file && first_line_seq_chunk != 0;
+          if(line_seq_src_file != 0 && (vm_regs.end_sequence || emitted_file_change || !stepped))
+          {
+            // rjf: combine voffs/lines/cols
+            U64 seq_line_count = total_line_seq_count;
+            U64 *seq_voffs = push_array(arena, U64, seq_line_count+1);
+            U32 *seq_lines = push_array(arena, U32, seq_line_count);
+            U16 *seq_cols = push_array(arena, U16, 2*seq_line_count);
+            {
+              U64 voff_idx = 0;
+              U64 line_idx = 0;
+              U64 col_idx = 0;
+              for(LineSeqChunk *c = first_line_seq_chunk; c != 0; c = c->next)
+              {
+                MemoryCopy(seq_voffs + voff_idx, c->voffs, sizeof(c->voffs[0]) * c->line_count);
+                MemoryCopy(seq_lines + line_idx, c->line_nums, sizeof(c->line_nums[0]) * c->line_count);
+                MemoryCopy(seq_cols + col_idx, c->col_nums, sizeof(c->col_nums[0]) * 2 * c->line_count);
+                voff_idx += c->line_count;
+                line_idx += c->line_count;
+                col_idx += 2*c->line_count;
+              }
+              seq_voffs[seq_line_count] = vm_regs.address - base_vaddr;
+            }
+
+            // rjf: push sequence to line table
+            RDIM_LineSequence *seq = rdim_line_table_push_sequence(arena, dst_line_tables, dst_line_table, line_seq_src_file, seq_voffs, seq_lines, seq_cols, seq_line_count);
+
+            if(make_source_line_maps)
+            {
+              // rjf: map src file -> file seq node
+              FileSeqNode *file_seq_n = 0;
+              {
+                U64 hash = u64_hash_from_str8(str8_struct(&line_seq_src_file));
+                U64 slot_idx = hash%unit_file_seq_maps[unit_idx].slots_count;
+                for(FileSeqNode *n = unit_file_seq_maps[unit_idx].slots[slot_idx]; n != 0; n = n->next)
+                {
+                  if(n->src_file == line_seq_src_file)
+                  {
+                    file_seq_n = n;
+                    break;
+                  }
+                }
+                if(file_seq_n == 0)
+                {
+                  file_seq_n = push_array(scratch.arena, FileSeqNode, 1);
+                  SLLStackPush(unit_file_seq_maps[unit_idx].slots[slot_idx], file_seq_n);
+                  file_seq_n->src_file = line_seq_src_file;
+                }
+              }
+
+              // rjf: record sequence in file seq node
+              {
+                RDIM_SrcFileLineMapFragment *f = push_array(scratch.arena, RDIM_SrcFileLineMapFragment, 1);
+                SLLQueuePush(file_seq_n->first_line_map_fragment, file_seq_n->last_line_map_fragment, f);
+                f->seq = seq;
+              }
+            }
+
+            // rjf: reset
+            first_line_seq_chunk = last_line_seq_chunk = 0;
+            total_line_seq_count = 0;
+            line_seq_src_file = 0;
+          }
+          if(!stepped)
+          {
+            break;
+          }
+
+          //- rjf: emit lines
+          if(vm.emit_row && !vm_regs.end_sequence && vm_regs.address != 0 && address_can_rebase)
+          {
+            // rjf: grab the last emitted line info
+            U32 last_line = 0;
+            U16 last_col = 0;
+            B32 has_last_line = last_line_seq_chunk != 0 && last_line_seq_chunk->line_count > 0;
+            if(has_last_line)
+            {
+              last_line = last_line_seq_chunk->line_nums[last_line_seq_chunk->line_count-1];
+              last_col = last_line_seq_chunk->col_nums[last_line_seq_chunk->line_count-1];
+            }
+
+            // rjf: determine if we need a new line
+            //
+            // TODO(rjf): in some cases this can trigger w/ DWARF due to columnar changes;
+            // we need to adjust this when we want to start correctly supporting columnar
+            // line info / stepping
+            //
+            B32 need_new_line = !has_last_line || last_line != row_line;
+
+            // rjf: need new line -> grab chunk
+            LineSeqChunk *chunk = last_line_seq_chunk;
+            if(need_new_line && (chunk == 0 || chunk->line_count >= chunk->line_cap))
+            {
+              chunk = push_array(scratch2.arena, LineSeqChunk, 1);
+              SLLQueuePush(first_line_seq_chunk, last_line_seq_chunk, chunk);
+              chunk->line_cap  = 64;
+              chunk->voffs     = push_array(scratch2.arena, U64, chunk->line_cap + 1);
+              chunk->line_nums = push_array(scratch2.arena, U32, chunk->line_cap);
+              chunk->col_nums  = push_array(scratch2.arena, U16, 2*chunk->line_cap);
+            }
+
+            // rjf: need new line -> push
+            if(need_new_line)
+            {
+              U64 chunk_line_idx = chunk->line_count;
+              chunk->voffs[chunk_line_idx] = vm_regs.address - base_vaddr;
+              chunk->line_nums[chunk_line_idx] = row_line;
+              chunk->col_nums[chunk_line_idx] = (U16)vm_regs.column;
+              chunk->line_count += 1;
+              total_line_seq_count += 1;
+              line_seq_src_file = src_file;
+              // NOTE(rjf): use for comparing against llvm-dwarfdump --debug-line
+#if 0
+              printf("0x%016I64x %6i %6i %6i %3i %13I64x %7i %s%s%s%s\n",
+                     vm_regs.address,
+                     (int)vm_regs.line,
+                     (int)vm_regs.column,
+                     (int)vm_regs.file_index,
+                     (int)vm_regs.isa,
+                     vm_regs.discriminator,
+                     (int)vm_regs.vliw_op_index,
+                     vm_regs.is_stmt ? " is_stmt" : "",
+                     vm_regs.prologue_end ? " prologue_end" : "",
+                     vm_regs.epilogue_begin ? " epilogue_begin" : "",
+                     vm_regs.end_sequence ? " end_sequence" : "");
+#endif
+            }
+          }
+        }
+
+        scratch_end(scratch2);
+      }
+      lane_sync();
+
+      //- rjf: equip source files with their fragments
+      //
+      // TODO(rjf): this can *almost* be wide, but we are relying on a few top-level
+      // summations inside the RDIM_SrcFileChunkList when we push a sequence to a src
+      // file. if we just summed those later when baking (probably fine), then this
+      // could go wide across all src files, which would be very nice. just lane-0ing
+      // for now. when possible, we can probably do the same thing in PDB too.
+      //
+      if(make_source_line_maps && lane_idx() == 0)
+      {
+        for EachIndex(unit_idx, unit_count)
+        {
+          FileSeqMap *file_seq_map = &unit_file_seq_maps[unit_idx];
+          for EachIndex(slot_idx, file_seq_map->slots_count)
+          {
+            for(FileSeqNode *n = file_seq_map->slots[slot_idx]; n != 0; n = n->next)
+            {
+              for(RDIM_SrcFileLineMapFragment *f = n->first_line_map_fragment; f != 0; f = f->next)
+              {
+                rdim_src_file_push_line_sequence(arena, all_src_files, n->src_file, f->seq);
+              }
+            }
+          }
+        }
+      }
+      lane_sync();
+    }
+
+    ////////////////////////////
+    //- rjf: join all line tables
+    //
+    if(lane_idx() == 0)
+    {
+      all_line_tables = push_array(scratch.arena, RDIM_LineTableChunkList, 1);
+      for EachIndex(unit_idx, unit_count)
+      {
+        rdim_line_table_chunk_list_concat_in_place(all_line_tables, &unit_line_table_chunk_lists[unit_idx]);
+      }
+    }
+    lane_sync_u64(&all_line_tables, 0);
   }
   
   if (make_namespaces && !make_types) ProfScope("resolve lightweight naming contexts") {

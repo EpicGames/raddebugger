@@ -135,6 +135,7 @@ struct D2R_ConvertParams
   B32 deterministic;
   B32 skip_exe_hash;
   B32 single_symbol_name; // keep linkage only when the primary name is empty
+  B32 fold_inlined_lines; // map inlined line rows to the outermost call-site
 };
 
 ////////////////////////////////
