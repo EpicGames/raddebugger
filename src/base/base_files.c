@@ -52,44 +52,63 @@ write_data_list_to_file_path(String8 path, String8List list)
   File file = file_open(AccessFlag_Write, path);
   if(!file_match(file, file_zero()))
   {
-    Temp scratch = scratch_begin(0, 0);
-    U64 write_buffer_size = KB(64);
-    U8 *write_buffer = push_array_no_zero(scratch.arena, U8, write_buffer_size);
-    U64 write_buffer_write_pos = 0;
-    U64 write_buffer_read_pos = 0;
-    U64 file_off = 0;
+    if(list.total_size != 0)
     {
-      for(String8Node *n = list.first; n != 0; n = n->next)
+      file_reserve_size(file, list.total_size);
+    }
+    Temp scratch = scratch_begin(0, 0);
+    U64  write_buffer_size = Min(MB(4), list.total_size);
+    U8  *write_buffer      = 0;
+    U64  write_buffer_used = 0;
+    U64  file_off          = 0;
+    for EachNode(n, String8Node, list.first)
+    {
+      U64 node_size = n->string.size;
+      if(node_size == 0)
       {
-        for(U64 n_off = 0; n_off < n->string.size;)
+        continue;
+      }
+      B32 big_string = node_size >= write_buffer_size;
+      if(big_string || (write_buffer_used + node_size > write_buffer_size))
+      {
+        // flush pending write buffer
+        if(write_buffer_used != 0)
         {
-          U64 write_buffer_unconsumed_size = (write_buffer_write_pos - write_buffer_read_pos);
-          U64 write_buffer_available_size = (write_buffer_size - write_buffer_unconsumed_size);
-          if(write_buffer_available_size == 0)
+          U64 file_write_size = file_write(file, r1u64s(file_off, write_buffer_used), write_buffer);
+          if(file_write_size != write_buffer_used)
           {
-            U64 file_write_size = file_write(file, r1u64(file_off, file_off+write_buffer_size), write_buffer);
-            if(file_write_size != write_buffer_size)
-            {
-              goto dbl_break;
-            }
-            file_off += write_buffer_size;
-            write_buffer_read_pos += write_buffer_size;
+            goto done;
           }
-          else
-          {
-            U64 bytes_to_copy = Min(write_buffer_available_size, n->string.size - n_off);
-            write_buffer_write_pos += wrapped_write(write_buffer, write_buffer_size, write_buffer_write_pos, n->string.str + n_off, bytes_to_copy);
-            n_off += bytes_to_copy;
-          }
+          file_off += file_write_size;
+          write_buffer_used = 0;
         }
       }
-      if(write_buffer_write_pos > write_buffer_read_pos)
+      if(big_string)
       {
-        U64 file_write_size = file_write(file, r1u64(file_off, file_off + (write_buffer_write_pos-write_buffer_read_pos)), write_buffer);
+        Assert(write_buffer_used == 0);
+        U64 file_write_size = file_write(file, r1u64s(file_off, node_size), n->string.str);
+        if (file_write_size != node_size)
+        {
+          goto done;
+        }
         file_off += file_write_size;
       }
+      else if (node_size != 0)
+      {
+        if(write_buffer == 0)
+        {
+          write_buffer = push_array_no_zero(scratch.arena, U8, write_buffer_size);
+        }
+        MemoryCopy(write_buffer + write_buffer_used, n->string.str, node_size);
+        write_buffer_used += node_size;
+      }
     }
-    dbl_break:;
+    if(write_buffer_used != 0)
+    {
+      U64 file_write_size = file_write(file, r1u64s(file_off, write_buffer_used), write_buffer);
+      file_off += file_write_size;
+    }
+    done:;
     good = (file_off == list.total_size);
     file_close(file);
     scratch_end(scratch);
