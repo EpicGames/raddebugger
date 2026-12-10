@@ -25,7 +25,11 @@
 # include "x64/x64_exceptions.h"
 #endif
 
+#if !defined(__GLIBC__) || __GLIBC_PREREQ(2, 30)
 pid_t gettid(void);
+#else
+static inline pid_t gettid(void) { return (pid_t)syscall(SYS_gettid); }
+#endif
 int pthread_setname_np(pthread_t thread, const char *name);
 int pthread_getname_np(pthread_t thread, char *name, size_t size);
 

@@ -249,8 +249,34 @@ semaphore_take(Semaphore semaphore, U64 endt_us)
   int err = -1;
   if(semaphore.u64[0] != 0)
   {
-    struct timespec t = { .tv_sec = endt_us / 1000000, .tv_nsec = (endt_us % 1000000) * 1000 };
-    err = LNX_RETRY_ON_EINTR(sem_clockwait((sem_t*)semaphore.u64[0], CLOCK_MONOTONIC, &t));
+    sem_t *s = (sem_t *)semaphore.u64[0];
+    if(endt_us == max_U64)
+    {
+      err = LNX_RETRY_ON_EINTR(sem_wait(s));
+    }
+    else
+    {
+#if defined(__GLIBC__) && !__GLIBC_PREREQ(2, 30)
+      U64 now = now_time_us();
+      if(endt_us <= now)
+      {
+        err = LNX_RETRY_ON_EINTR(sem_trywait(s));
+      }
+      else
+      {
+        U64 delta_us = endt_us - now;
+        struct timespec t = {0};
+        clock_gettime(CLOCK_REALTIME, &t);
+        U64 total_ns = (U64)t.tv_nsec + (delta_us % 1000000) * 1000;
+        t.tv_sec  += (time_t)(delta_us / 1000000 + total_ns / 1000000000);
+        t.tv_nsec  = (long)(total_ns % 1000000000);
+        err = LNX_RETRY_ON_EINTR(sem_timedwait(s, &t));
+      }
+#else
+      struct timespec t = { .tv_sec = endt_us / 1000000, .tv_nsec = (endt_us % 1000000) * 1000 };
+      err = LNX_RETRY_ON_EINTR(sem_clockwait(s, CLOCK_MONOTONIC, &t));
+#endif
+    }
   }
   return err == 0;
 }
@@ -674,11 +700,13 @@ process_launch(ProcessLaunchParams *params)
   if(file_actions_init_code == 0)
   {
     Temp scratch = scratch_begin(0, 0);
+#if !defined(__GLIBC__) || __GLIBC_PREREQ(2, 29)
     if(params->path.size != 0)
     {
       int chdir_code = posix_spawn_file_actions_addchdir_np(&file_actions, (char *)push_cstr(scratch.arena, params->path).str);
       Assert(chdir_code == 0);
     }
+#endif
     if(!file_match(params->stdout_file, file_zero()))
     {
       int stdout_code = posix_spawn_file_actions_adddup2(&file_actions, posix_fd_from_file(params->stdout_file), STDOUT_FILENO);
@@ -747,7 +775,27 @@ process_launch(ProcessLaunchParams *params)
 
       // spawn process
       pid_t pid = 0;
+#if defined(__GLIBC__) && !__GLIBC_PREREQ(2, 29)
+      int saved_cwd_fd = -1;
+      B32 chdir_ok = 1;
+      if(params->path.size != 0)
+      {
+        saved_cwd_fd = open(".", O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+        if(saved_cwd_fd < 0 || chdir((char *)push_cstr(scratch.arena, params->path).str) != 0)
+        {
+          chdir_ok = 0;
+        }
+      }
+      int spawn_code = chdir_ok ? posix_spawnp(&pid, argv[0], &file_actions, &attr, argv, envp) : -1;
+      if(saved_cwd_fd >= 0)
+      {
+        int restore_err = fchdir(saved_cwd_fd);
+        (void)restore_err;
+        close(saved_cwd_fd);
+      }
+#else
       int spawn_code = posix_spawnp(&pid, argv[0], &file_actions, &attr, argv, envp);
+#endif
       if(spawn_code == 0)
       {
         handle.u64[0] = (U64)pid;
