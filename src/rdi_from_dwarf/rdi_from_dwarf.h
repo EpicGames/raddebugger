@@ -109,13 +109,14 @@ typedef struct D2R_CommonAttribs
 typedef struct D2R_NameNode D2R_NameNode;
 struct D2R_NameNode
 {
-  D2R_NameNode   *next;
-  D2R_NameNode   *parent;
-  U64             info_off;
-  U64             ref_offs[3]; // origin/specification in attribute order, then namespace extension
-  String8         name;
-  RDIM_Namespace *ns;
-  RDIM_Symbol    *symbol;
+  D2R_NameNode    *next;
+  D2R_NameNode    *parent;
+  U64              info_off;
+  U64              ref_offs[3]; // origin/specification in attribute order, then namespace extension
+  String8          name;
+  RDIM_Namespace  *ns;
+  RDIM_Symbol     *symbol;
+  RDIM_InlineSite *inline_site;
 };
 
 ////////////////////////////////

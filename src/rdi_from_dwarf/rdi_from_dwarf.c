@@ -78,11 +78,17 @@ typedef struct D2R_InlineCallSiteRange
   U32           call_line;
 } D2R_InlineCallSiteRange;
 
+typedef struct D2R_InlineCallSiteEntry
+{
+  D2R_InlineCallSiteRange range;
+  RDIM_Scope             *parent_scope;
+} D2R_InlineCallSiteEntry;
+
 typedef struct D2R_InlineCallSiteRangeChunk D2R_InlineCallSiteRangeChunk;
 struct D2R_InlineCallSiteRangeChunk
 {
   D2R_InlineCallSiteRangeChunk *next;
-  D2R_InlineCallSiteRange      *v;
+  D2R_InlineCallSiteEntry      *v;
   U64                           count;
   U64                           cap;
 };
@@ -93,6 +99,24 @@ typedef struct D2R_InlineCallSiteRangeList
   D2R_InlineCallSiteRangeChunk *last;
   U64                           total_count;
 } D2R_InlineCallSiteRangeList;
+
+typedef struct D2R_RawLineRow
+{
+  U64           voff_min;
+  U64           voff_max;
+  RDIM_SrcFile *src_file;
+  U32           line_num;
+  U16           col_num;
+} D2R_RawLineRow;
+
+typedef struct D2R_RawLineRowChunk D2R_RawLineRowChunk;
+struct D2R_RawLineRowChunk
+{
+  D2R_RawLineRowChunk *next;
+  D2R_RawLineRow      *v;
+  U64                  count;
+  U64                  cap;
+};
 
 internal B32
 d2r_inline_call_site_range_is_before(void *a, void *b)
@@ -119,6 +143,143 @@ d2r_inline_call_site_find(D2R_InlineCallSiteRange *ranges, U64 count, U64 voff) 
     return &ranges[lo];
   }
   return 0;
+}
+
+internal B32
+d2r_raw_line_row_is_before(void *a, void *b)
+{
+  D2R_RawLineRow *l = (D2R_RawLineRow *)a;
+  D2R_RawLineRow *r = (D2R_RawLineRow *)b;
+  return l->voff_min < r->voff_min || (l->voff_min == r->voff_min && l->voff_max < r->voff_max);
+}
+
+internal U64
+d2r_raw_line_row_lower_bound(D2R_RawLineRow *rows, U64 count, U64 voff)
+{
+  U64 lo = 0;
+  U64 hi = count;
+  while (lo < hi) {
+    U64 mid = lo + (hi - lo) / 2;
+    if (rows[mid].voff_max <= voff) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+internal void
+d2r_populate_inline_site_line_table(Arena                   *arena,
+                                    RDIM_LineTableChunkList *dst_line_tables,
+                                    RDIM_LineTable          *dst_line_table,
+                                    RDIM_Scope              *inline_scope,
+                                    D2R_RawLineRow          *raw_rows,
+                                    U64                      raw_rows_count,
+                                    D2R_InlineCallSiteRange *child_ranges,
+                                    U64                      child_ranges_count)
+{
+  Temp scratch = scratch_begin(&arena, 1);
+
+  typedef struct {
+    U64           voff_min;
+    U64           voff_max;
+    RDIM_SrcFile *src_file;
+    U32           line_num;
+    U16           col_num;
+  } EmitRow;
+  typedef struct EmitRowChunk EmitRowChunk;
+  struct EmitRowChunk {
+    EmitRowChunk *next;
+    EmitRow      *v;
+    U64           count;
+    U64           cap;
+  };
+
+  // Emit one or more contiguous line sequences per voff range of this inline scope.
+  for EachNode(rng_n, RDIM_Rng1U64Node, inline_scope->voff_ranges.first) {
+    U64 rng_min = rng_n->v.min;
+    U64 rng_max = rng_n->v.max;
+    if (rng_min >= rng_max) { continue; }
+
+    EmitRowChunk *first_chunk = 0;
+    EmitRowChunk *last_chunk  = 0;
+    U64           total_rows  = 0;
+
+    U64 start_idx = d2r_raw_line_row_lower_bound(raw_rows, raw_rows_count, rng_min);
+    for (U64 row_idx = start_idx; row_idx < raw_rows_count && raw_rows[row_idx].voff_min < rng_max; row_idx += 1) {
+      D2R_RawLineRow *r = &raw_rows[row_idx];
+      U64 seg_min = Max(r->voff_min, rng_min);
+      U64 seg_max = Min(r->voff_max, rng_max);
+      if (seg_min >= seg_max) { continue; }
+
+      RDIM_SrcFile *src_file = r->src_file;
+      U32           line_num = r->line_num;
+      U16           col_num  = r->col_num;
+      if (child_ranges_count != 0) {
+        D2R_InlineCallSiteRange *child_call = d2r_inline_call_site_find(child_ranges, child_ranges_count, r->voff_min);
+        if (child_call != 0 && child_call->call_file != 0) {
+          src_file = child_call->call_file;
+          line_num = child_call->call_line;
+          col_num  = 0;
+        }
+      }
+      if (src_file == 0) { continue; }
+
+      // Coalesce adjacent spans with identical file & line number.
+      if (last_chunk != 0 && last_chunk->count != 0) {
+        EmitRow *prev = &last_chunk->v[last_chunk->count - 1];
+        if (prev->voff_max == seg_min && prev->src_file == src_file && prev->line_num == line_num) {
+          prev->voff_max = seg_max;
+          continue;
+        }
+      }
+
+      if (last_chunk == 0 || last_chunk->count >= last_chunk->cap) {
+        EmitRowChunk *c = push_array(scratch.arena, EmitRowChunk, 1);
+        c->cap = 64;
+        c->v   = push_array_no_zero(scratch.arena, EmitRow, c->cap);
+        SLLQueuePush(first_chunk, last_chunk, c);
+      }
+      last_chunk->v[last_chunk->count++] = (EmitRow){seg_min, seg_max, src_file, line_num, col_num};
+      total_rows += 1;
+    }
+
+    if (total_rows == 0) { continue; }
+
+    // Flatten into a linear array so we can emit runs grouped by contiguous file/voff.
+    EmitRow *rows = push_array_no_zero(scratch.arena, EmitRow, total_rows);
+    {
+      U64 dst_idx = 0;
+      for EachNode(c, EmitRowChunk, first_chunk) {
+        MemoryCopy(rows + dst_idx, c->v, sizeof(c->v[0]) * c->count);
+        dst_idx += c->count;
+      }
+    }
+
+    for (U64 run_first = 0; run_first < total_rows;) {
+      RDIM_SrcFile *run_file = rows[run_first].src_file;
+      U64           run_opl  = run_first + 1;
+      for (; run_opl < total_rows &&
+             rows[run_opl].src_file == run_file &&
+             rows[run_opl].voff_min == rows[run_opl - 1].voff_max;
+           run_opl += 1) {}
+      U64  seq_count = run_opl - run_first;
+      U64 *seq_voffs = push_array_no_zero(arena, U64, seq_count + 1);
+      U32 *seq_lines = push_array_no_zero(arena, U32, seq_count);
+      U16 *seq_cols  = push_array(arena, U16, 2 * seq_count);
+      for EachIndex(k, seq_count) {
+        seq_voffs[k] = rows[run_first + k].voff_min;
+        seq_lines[k] = rows[run_first + k].line_num;
+        seq_cols[k]  = rows[run_first + k].col_num;
+      }
+      seq_voffs[seq_count] = rows[run_opl - 1].voff_max;
+      rdim_line_table_push_sequence(arena, dst_line_tables, dst_line_table, run_file, seq_voffs, seq_lines, seq_cols, seq_count);
+      run_first = run_opl;
+    }
+  }
+
+  scratch_end(scratch);
 }
 
 internal void
@@ -393,7 +554,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
   B32 make_source_line_maps = !!(params->subset_flags & RDIM_SubsetFlag_SourceLineMaps);
   B32 make_line_tables      = !!(params->subset_flags & RDIM_SubsetFlag_LineInfo) || make_source_line_maps;
   B32 make_inline_sites     = make_procedures && make_scopes && !!(params->subset_flags & RDIM_SubsetFlag_InlineLineInfo);
-  B32 fold_inlined_lines    = make_line_tables && params->fold_inlined_lines;
+  B32 fold_inlined_lines    = make_line_tables && (params->fold_inlined_lines || make_inline_sites);
  
   // detect address-only output (Breakpad/stripped) and skip procedures without valid ranges
   B32 prune_dead_output = (make_procedures && make_namespaces &&
@@ -815,16 +976,24 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           DW2_LineTableFile *f = &hdr->files.v[file_idx];
           if(f->file_name.size != 0)
           {
-            DW2_LineTableFile *dir = &hdr->dirs.v[f->dir_idx];
-            String8 root_dir = {0};
-            if(path_style_from_str8(dir->file_name) == PathStyle_Relative)
+            String8 full_file_path = {0};
+            if(path_style_from_str8(f->file_name) != PathStyle_Relative)
             {
-              root_dir = ctx->unit_dir;
+              full_file_path = f->file_name;
             }
-            String8 full_file_path = str8f(scratch2.arena, "%S%s%S%s%S",
-                                           root_dir, root_dir.size != 0 ? "/" : "",
-                                           dir->file_name, dir->file_name.size != 0 ? "/" : "",
-                                           f->file_name);
+            else
+            {
+              DW2_LineTableFile *dir = &hdr->dirs.v[f->dir_idx];
+              String8 root_dir = {0};
+              if(path_style_from_str8(dir->file_name) == PathStyle_Relative)
+              {
+                root_dir = ctx->unit_dir;
+              }
+              full_file_path = str8f(scratch2.arena, "%S%s%S%s%S",
+                                     root_dir, root_dir.size != 0 ? "/" : "",
+                                     dir->file_name, dir->file_name.size != 0 ? "/" : "",
+                                     f->file_name);
+            }
             full_file_path = path_normalized_from_string(scratch2.arena, full_file_path);
             U64 hash = u64_hash_from_str8(full_file_path);
             U64 slot_idx = hash%slots_count;
@@ -956,6 +1125,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         // collect only references used by naming records
         if (name_refs_arena != 0 &&
             (dw_tag_is_name_container(tag.kind) ||
+             (make_inline_sites && tag.kind == DW_TagKind_InlinedSubroutine) ||
              ((make_global_vars || make_thread_vars) && (tag.kind == DW_TagKind_Member || tag.kind == DW_TagKind_Variable)) ||
              (make_locals && (tag.kind == DW_TagKind_Variable || tag.kind == DW_TagKind_FormalParameter)))) {
           U64 ref_offs[3];
@@ -3160,14 +3330,13 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           ////////////////////////
           //- rjf: unpack ranges
           //
-          B32 is_top_level_inline = (fold_inlined_lines &&
-                                     tag.kind == DW_TagKind_InlinedSubroutine &&
-                                     top_parent != 0 &&
-                                     !top_parent->in_inlined_subroutine);
+          B32 is_inline_subroutine = (tag.kind == DW_TagKind_InlinedSubroutine && top_parent != 0);
+          B32 is_top_level_inline  = (fold_inlined_lines && is_inline_subroutine && !top_parent->in_inlined_subroutine);
+          B32 need_inline_ranges   = (is_top_level_inline || (make_inline_sites && is_inline_subroutine && top_parent->scope != 0));
           RDIM_Rng1U64List ranges = {0};
           if(!prune_dead_output ||
              (tag.kind == DW_TagKind_SubProgram && !is_decl) ||
-             is_top_level_inline ||
+             need_inline_ranges ||
              (make_scopes && tag.kind == DW_TagKind_LexicalBlock && top_parent != 0 && top_parent->scope != 0))
           {
             Temp range_temp = temp_begin(temp.arena);
@@ -3192,7 +3361,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
               rng1u64_list_push(range_temp.arena, &tag_ranges, (Rng1U64){vaddr_min, vaddr_opl});
             }
 
-            Arena *range_arena = is_top_level_inline ? scratch2.arena : arena;
+            Arena *range_arena = (is_top_level_inline && !make_inline_sites) ? scratch2.arena : arena;
             for EachNode(n, Rng1U64Node, tag_ranges.first) {
               // discard linker tombstones and invalid absolute ranges before rebasing
               if (n->v.min == 0 || n->v.min < base_vaddr || n->v.min >= n->v.max ||
@@ -4035,8 +4204,9 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           ////////////////////////
           //- rjf: produce symbols from tag
           //
-          RDIM_Symbol *new_symbol = 0;
-          RDIM_Scope *new_scope_open = 0;
+          RDIM_Symbol     *new_symbol      = 0;
+          RDIM_Scope      *new_scope_open  = 0;
+          RDIM_InlineSite *new_inline_site = 0;
           B32 parent_tag_is_container_to_deduped_tags = 0;
           switch(tag.kind)
           {
@@ -4081,7 +4251,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             //- rjf: inline site
             case DW_TagKind_InlinedSubroutine:
             {
-              if(is_top_level_inline && ranges.count != 0)
+              if(need_inline_ranges && ranges.count != 0)
               {
                 // DW_AT_call_file / DW_AT_call_line live directly on the inlined_subroutine DIE.
                 B32 has_call_file = 0;
@@ -4105,8 +4275,37 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                 {
                   call_file = unit_src_file_maps[unit_idx].v[call_file_idx];
                 }
-                if(call_file != 0)
+
+                RDIM_Scope *inline_scope = 0;
+                if(make_inline_sites && top_parent != 0 && top_parent->scope != 0)
                 {
+                  U64 scope_chunk_count = Min(chunk_count, Max(16, dst_artifacts->scopes.total_count));
+                  U64 site_chunk_count  = Min(chunk_count, Max(16, dst_artifacts->inline_sites.total_count));
+                  RDIM_InlineSite *site = rdim_inline_site_chunk_list_push(arena, &dst_artifacts->inline_sites, site_chunk_count);
+                  site->name            = name.size != 0 ? name : link_name;
+                  site->type            = type;
+                  inline_scope          = rdim_scope_chunk_list_push(arena, &dst_artifacts->scopes, scope_chunk_count);
+                  inline_scope->voff_ranges = ranges;
+                  inline_scope->inline_site = site;
+                  dst_artifacts->scopes.scope_voff_count += 2*ranges.count;
+                  new_scope_open        = inline_scope;
+                  new_inline_site       = site;
+                }
+
+                if((is_top_level_inline && call_file != 0) || inline_scope != 0)
+                {
+                  RDIM_Scope *parent_inline_scope = 0;
+                  if(!is_top_level_inline && top_parent != 0)
+                  {
+                    for EachNode(p, D2R_ParentNode, top_parent)
+                    {
+                      if(p->scope != 0 && p->scope->inline_site != 0)
+                      {
+                        parent_inline_scope = p->scope;
+                        break;
+                      }
+                    }
+                  }
                   for EachNode(rn, RDIM_Rng1U64Node, ranges.first)
                   {
                     D2R_InlineCallSiteRangeChunk *chunk = dst_artifacts->inline_call_sites.last;
@@ -4114,22 +4313,21 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                     {
                       chunk = push_array(scratch.arena, D2R_InlineCallSiteRangeChunk, 1);
                       chunk->cap = 256;
-                      chunk->v = push_array_no_zero(scratch.arena, D2R_InlineCallSiteRange, chunk->cap);
+                      chunk->v = push_array_no_zero(scratch.arena, D2R_InlineCallSiteEntry, chunk->cap);
                       SLLQueuePush(dst_artifacts->inline_call_sites.first, dst_artifacts->inline_call_sites.last, chunk);
                     }
-                    chunk->v[chunk->count++] = (D2R_InlineCallSiteRange){
-                      .voff_min  = rn->v.min,
-                      .voff_max  = rn->v.max,
-                      .call_file = call_file,
-                      .call_line = call_line,
+                    chunk->v[chunk->count++] = (D2R_InlineCallSiteEntry){
+                      .range = {
+                        .voff_min  = rn->v.min,
+                        .voff_max  = rn->v.max,
+                        .call_file = call_file,
+                        .call_line = call_line,
+                      },
+                      .parent_scope = parent_inline_scope,
                     };
                     dst_artifacts->inline_call_sites.total_count += 1;
                   }
                 }
-              }
-              if(make_inline_sites)
-              {
-                // TODO(rjf)
               }
             }break;
             
@@ -4246,11 +4444,11 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             B32 is_name_container  = dw_tag_is_name_container(tag.kind);
             B32 is_member_identity = ((make_global_vars || make_thread_vars) &&
                                       (tag.kind == DW_TagKind_Member || tag.kind == DW_TagKind_Variable));
-            if (is_name_container || is_member_identity || new_symbol != 0) {
+            if (is_name_container || is_member_identity || new_symbol != 0 || new_inline_site != 0) {
               d2r_name_refs_from_tag(unit_parse_ctx, unit_info_tag_range, &tag, name_ref_offs);
 
               BucketNode *target = hash_table_search_u64(name_ht, start_off);
-              if (tag.kind == DW_TagKind_Namespace || new_symbol != 0 || target != 0) {
+              if (tag.kind == DW_TagKind_Namespace || new_symbol != 0 || new_inline_site != 0 || target != 0) {
                 D2R_NameNode   *parent_context = 0;
                 D2R_ParentNode *pending        = 0;
                 for EachNode(parent, D2R_ParentNode, top_parent) {
@@ -4279,10 +4477,11 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                 D2R_NameNode *n = push_array(scratch.arena, D2R_NameNode, 1);
                 SLLQueuePush(dst_artifacts->first_name_node, dst_artifacts->last_name_node, n);
                 dst_artifacts->name_node_count += 1;
-                n->info_off = start_off;
-                n->parent   = parent_context;
-                n->name     = name;
-                n->symbol   = new_symbol;
+                n->info_off    = start_off;
+                n->parent      = parent_context;
+                n->name        = name;
+                n->symbol      = new_symbol;
+                n->inline_site = new_inline_site;
                 MemoryCopy(n->ref_offs, name_ref_offs, sizeof(n->ref_offs));
 
                 // emit actual namespaces; other ancestors remain name-only records
@@ -4595,18 +4794,34 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         String8 all_line_info_data = raw->sec[DW_SectionKind_Line].data;
         String8 unit_line_table_data = str8_substr(all_line_info_data, r1u64(line_table_header->line_program_off, line_info_off + line_table_header->total_unit_data_size));
 
-        // flatten & sort unit's top-level inline call-site ranges when folding inlined lines
-        D2R_InlineCallSiteRange *inline_ranges       = 0;
-        U64                      inline_ranges_count = 0;
+        // flatten & sort unit's top-level inline call-site ranges when folding inlined lines;
+        // also keep all inline call-site entries when building per-inline-site line tables
+        D2R_InlineCallSiteRange *inline_ranges         = 0;
+        U64                      inline_ranges_count   = 0;
+        D2R_InlineCallSiteEntry *all_inline_call_sites = 0;
+        U64                      all_inline_call_count = 0;
         if(fold_inlined_lines && unit_inline_call_sites[unit_idx].total_count != 0)
         {
-          inline_ranges_count = unit_inline_call_sites[unit_idx].total_count;
-          inline_ranges = push_array_no_zero(scratch2.arena, D2R_InlineCallSiteRange, inline_ranges_count);
-          U64 dst_idx = 0;
+          U64 total = unit_inline_call_sites[unit_idx].total_count;
+          if(make_inline_sites)
+          {
+            all_inline_call_sites = push_array_no_zero(scratch2.arena, D2R_InlineCallSiteEntry, total);
+          }
+          inline_ranges = push_array_no_zero(scratch2.arena, D2R_InlineCallSiteRange, total);
           for EachNode(c, D2R_InlineCallSiteRangeChunk, unit_inline_call_sites[unit_idx].first)
           {
-            MemoryCopy(inline_ranges + dst_idx, c->v, sizeof(c->v[0]) * c->count);
-            dst_idx += c->count;
+            for EachIndex(k, c->count)
+            {
+              D2R_InlineCallSiteEntry entry = c->v[k];
+              if(make_inline_sites)
+              {
+                all_inline_call_sites[all_inline_call_count++] = entry;
+              }
+              if(entry.parent_scope == 0 && entry.range.call_file != 0)
+              {
+                inline_ranges[inline_ranges_count++] = entry.range;
+              }
+            }
           }
           if(inline_ranges_count > 1)
           {
@@ -4629,6 +4844,14 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         //- rjf: set up vm registers
         DW2_LineVM vm = dw2_line_vm_init(line_table_header);
 
+        // capture raw innermost line rows when building per-inline-site line tables
+        B32                  capture_raw_rows = make_inline_sites && all_inline_call_count != 0;
+        D2R_RawLineRowChunk *raw_rows_first   = 0;
+        D2R_RawLineRowChunk *raw_rows_last    = 0;
+        U64                  raw_rows_total   = 0;
+        B32                  raw_has_pending  = 0;
+        D2R_RawLineRow       raw_pending      = {0};
+
         //- rjf: run the line opcode program
         RDIM_SrcFile *line_seq_src_file = 0;
         LineSeqChunk *first_line_seq_chunk = 0;
@@ -4647,14 +4870,52 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             first_line_seq_chunk = last_line_seq_chunk = 0;
             total_line_seq_count = 0;
             line_seq_src_file = 0;
+            raw_has_pending = 0;
           }
 
           //- rjf: map file index -> rdim src file
-          RDIM_SrcFile *src_file = 0;
+          RDIM_SrcFile *raw_src_file = 0;
           if(vm_regs.file_index < line_table_header->files.count)
           {
-            src_file = unit_src_file_maps[unit_idx].v[vm_regs.file_index];
+            raw_src_file = unit_src_file_maps[unit_idx].v[vm_regs.file_index];
           }
+          if(capture_raw_rows && (vm.emit_row || vm_regs.end_sequence || !stepped))
+          {
+            if(raw_has_pending && address_can_rebase)
+            {
+              U64 end_voff = vm_regs.address - base_vaddr;
+              if(end_voff > raw_pending.voff_min)
+              {
+                raw_pending.voff_max = end_voff;
+                if(raw_rows_last == 0 || raw_rows_last->count >= raw_rows_last->cap)
+                {
+                  D2R_RawLineRowChunk *rc = push_array(scratch2.arena, D2R_RawLineRowChunk, 1);
+                  rc->cap = 1024;
+                  rc->v   = push_array_no_zero(scratch2.arena, D2R_RawLineRow, rc->cap);
+                  SLLQueuePush(raw_rows_first, raw_rows_last, rc);
+                }
+                raw_rows_last->v[raw_rows_last->count++] = raw_pending;
+                raw_rows_total += 1;
+              }
+            }
+            if(vm.emit_row && !vm_regs.end_sequence && vm_regs.address != 0 && address_can_rebase && raw_src_file != 0)
+            {
+              raw_pending = (D2R_RawLineRow){
+                .voff_min = vm_regs.address - base_vaddr,
+                .voff_max = 0,
+                .src_file = raw_src_file,
+                .line_num = (U32)vm_regs.line,
+                .col_num  = (U16)vm_regs.column,
+              };
+              raw_has_pending = 1;
+            }
+            else
+            {
+              raw_has_pending = 0;
+            }
+          }
+
+          RDIM_SrcFile *src_file = raw_src_file;
           // rewrite inlined rows to the outermost call-site when enabled
           U32 row_line = (U32)vm_regs.line;
           if(inline_ranges_count != 0 && vm.emit_row && !vm_regs.end_sequence && vm_regs.address != 0 && address_can_rebase)
@@ -4798,6 +5059,92 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           }
         }
 
+        // build per-inline-site line tables from raw innermost rows + child call-sites
+        if(capture_raw_rows && raw_rows_total != 0)
+        {
+          D2R_RawLineRow *raw_rows = push_array_no_zero(scratch2.arena, D2R_RawLineRow, raw_rows_total);
+          {
+            U64 dst_idx = 0;
+            for EachNode(rc, D2R_RawLineRowChunk, raw_rows_first)
+            {
+              MemoryCopy(raw_rows + dst_idx, rc->v, sizeof(rc->v[0]) * rc->count);
+              dst_idx += rc->count;
+            }
+            if(raw_rows_total > 1)
+            {
+              radsort(raw_rows, raw_rows_total, d2r_raw_line_row_is_before);
+            }
+          }
+
+          // index direct child inline call-site ranges by parent_scope
+          typedef struct ChildRangeNode ChildRangeNode;
+          struct ChildRangeNode
+          {
+            ChildRangeNode          *next;
+            D2R_InlineCallSiteRange  v;
+          };
+          typedef struct ChildRangeList ChildRangeList;
+          struct ChildRangeList
+          {
+            ChildRangeNode *first;
+            ChildRangeNode *last;
+            U64             count;
+          };
+          HashTable *child_ranges_ht = hash_table_init(scratch2.arena, Max(16, all_inline_call_count / 2 + 1));
+          for EachIndex(k, all_inline_call_count)
+          {
+            D2R_InlineCallSiteEntry *entry = &all_inline_call_sites[k];
+            if(entry->parent_scope == 0 || entry->range.call_file == 0) { continue; }
+            ChildRangeList *list = hash_table_search_raw_raw(child_ranges_ht, entry->parent_scope);
+            if(list == 0)
+            {
+              list = push_array(scratch2.arena, ChildRangeList, 1);
+              hash_table_push_raw_raw(scratch2.arena, child_ranges_ht, entry->parent_scope, list);
+            }
+            ChildRangeNode *cn = push_array(scratch2.arena, ChildRangeNode, 1);
+            cn->v = entry->range;
+            SLLQueuePush(list->first, list->last, cn);
+            list->count += 1;
+          }
+
+          RDIM_Unit *unit = unit_from_idx_map[unit_idx];
+          for EachNode(scope_chunk, RDIM_ScopeChunkNode, unit->scopes.first)
+          {
+            for EachIndex(s_idx, scope_chunk->count)
+            {
+              RDIM_Scope *scope = &scope_chunk->v[s_idx];
+              if(scope->inline_site == 0 || scope->voff_ranges.count == 0) { continue; }
+
+              Temp site_temp = temp_begin(scratch2.arena);
+              D2R_InlineCallSiteRange *child_ranges       = 0;
+              U64                      child_ranges_count = 0;
+              ChildRangeList          *child_list         = hash_table_search_raw_raw(child_ranges_ht, scope);
+              if(child_list != 0)
+              {
+                child_ranges_count = child_list->count;
+                child_ranges = push_array_no_zero(site_temp.arena, D2R_InlineCallSiteRange, child_ranges_count);
+                U64 ci = 0;
+                for EachNode(cn, ChildRangeNode, child_list->first)
+                {
+                  child_ranges[ci++] = cn->v;
+                }
+                if(child_ranges_count > 1)
+                {
+                  radsort(child_ranges, child_ranges_count, d2r_inline_call_site_range_is_before);
+                }
+              }
+
+              RDIM_LineTable *site_line_table = rdim_line_table_chunk_list_push(arena, dst_line_tables, 256);
+              d2r_populate_inline_site_line_table(arena, dst_line_tables, site_line_table, scope, raw_rows, raw_rows_total, child_ranges, child_ranges_count);
+              if(site_line_table->line_count != 0)
+              {
+                scope->inline_site->line_table = site_line_table;
+              }
+              temp_end(site_temp);
+            }
+          }
+        }
+
         scratch_end(scratch2);
       }
       lane_sync();
@@ -4912,9 +5259,54 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
     }
     lane_sync();
 
-    // qualify symbols with namespace and name-only class containers
+    // qualify symbols and inline sites with namespace and name-only class containers
     for EachInRange(work_idx, range) {
       for EachNode(n, D2R_NameNode, sub_unit_work_artifacts[work_idx].first_name_node) {
+        if (n->inline_site != 0 && n->inline_site->name.size != 0) {
+          // Only follow abstract_origin/specification for inline sites; falling back
+          // to lexical parent would wrongly qualify a top-level C function with the
+          // enclosing caller function name.
+          D2R_NameNode *origin = 0;
+          for EachElement(ref_idx, n->ref_offs) {
+            U64 off = n->ref_offs[ref_idx];
+            if (off != 0) {
+              origin = hash_table_search_u64_raw(name_ht, off);
+              if (origin != 0) { break; }
+            }
+          }
+          if (origin != 0) {
+            Temp temp = scratch_begin(&arena, 1);
+            String8List parts = {0};
+            str8_list_push(temp.arena, &parts, n->inline_site->name);
+            HashMap visited = {0};
+            for (D2R_NameNode *parent = d2r_name_parent(name_ht, origin); parent != 0; parent = d2r_name_parent(name_ht, parent)) {
+              if (hash_map_search_u64_u64(&visited, parent->info_off)) {
+                break;
+              }
+              hash_map_push_u64_u64(temp.arena, &visited, parent->info_off, 1);
+              if (parent->ns != 0) {
+                if (parent->ns->name.size != 0) {
+                  str8_list_push_front(temp.arena, &parts, parent->ns->name);
+                }
+                for (RDIM_Namespace *pns = parent->ns->parent_namespace; pns != 0; pns = pns->parent_namespace) {
+                  if (pns->name.size != 0) {
+                    str8_list_push_front(temp.arena, &parts, pns->name);
+                  }
+                }
+                break;
+              }
+              if (parent->name.size != 0) {
+                str8_list_push_front(temp.arena, &parts, parent->name);
+              }
+            }
+            if (parts.node_count > 1) {
+              StringJoin join = {.sep = str8_lit("::")};
+              n->inline_site->name = str8_list_join(arena, &parts, &join);
+            }
+            scratch_end(temp);
+          }
+        }
+
         RDIM_Symbol *symbol = n->symbol;
         if (symbol == 0 || symbol->name.size == 0) {
           continue;
