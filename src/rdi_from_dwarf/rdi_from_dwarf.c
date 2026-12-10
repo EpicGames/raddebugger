@@ -423,8 +423,107 @@ d2r_name_refs_from_tag(DW2_ParseCtx *unit_parse_ctx, Rng1U64 unit_info_tag_range
   }
 }
 
+typedef struct D2R_NameMapSlot
+{
+  U64           key; // 0 = empty (info_off is always non-zero)
+  D2R_NameNode *val;
+} D2R_NameMapSlot;
+
+typedef struct D2R_NameMap
+{
+  D2R_NameMapSlot *slots;
+  U64              cap;  // power of 2
+  U64              mask; // cap - 1
+} D2R_NameMap;
+
+internal inline U64
+d2r_name_map_hash(U64 key)
+{
+  return u64_hash_from_str8(str8_struct(&key));
+}
+
+internal void
+d2r_name_map_insert_key_atomic(D2R_NameMap *map, U64 key)
+{
+  if (key == 0 || map == 0 || map->cap == 0) { return; }
+  U64 mask = map->mask;
+  U64 idx  = d2r_name_map_hash(key) & mask;
+  for (;;) {
+    U64 cur = ins_atomic_u64_eval(&map->slots[idx].key);
+    if (cur == key) { return; }
+    if (cur == 0) {
+      U64 prev = ins_atomic_u64_eval_cond_assign(&map->slots[idx].key, key, 0);
+      if (prev == 0 || prev == key) { return; }
+    }
+    idx = (idx + 1) & mask;
+  }
+}
+
+internal inline D2R_NameMapSlot *
+d2r_name_map_search_slot(D2R_NameMap *map, U64 key)
+{
+  if (key == 0 || map == 0 || map->cap == 0) { return 0; }
+  U64 mask = map->mask;
+  U64 idx  = d2r_name_map_hash(key) & mask;
+  for (;;) {
+    D2R_NameMapSlot *slot = &map->slots[idx];
+    if (slot->key == key) { return slot; }
+    if (slot->key == 0)   { return 0; }
+    idx = (idx + 1) & mask;
+  }
+}
+
+internal inline D2R_NameNode *
+d2r_name_map_search_node(D2R_NameMap *map, U64 key)
+{
+  D2R_NameMapSlot *slot = d2r_name_map_search_slot(map, key);
+  return slot != 0 ? slot->val : 0;
+}
+
+typedef struct D2R_U64Set
+{
+  U64 *keys;
+  U64  count;
+  U64  cap;  // power of 2
+  U64  mask;
+} D2R_U64Set;
+
+internal B32
+d2r_u64_set_insert(Arena *arena, D2R_U64Set *set, U64 key)
+{
+  if (key == 0) { return 0; }
+  if (set->count * 2 >= set->cap) {
+    U64  new_cap  = set->cap ? set->cap * 2 : 1024;
+    U64  new_mask = new_cap - 1;
+    U64 *new_keys = push_array(arena, U64, new_cap);
+    for EachIndex(i, set->cap) {
+      U64 k = set->keys[i];
+      if (k != 0) {
+        U64 idx = d2r_name_map_hash(k) & new_mask;
+        while (new_keys[idx] != 0) { idx = (idx + 1) & new_mask; }
+        new_keys[idx] = k;
+      }
+    }
+    set->keys = new_keys;
+    set->cap  = new_cap;
+    set->mask = new_mask;
+  }
+  U64 mask = set->mask;
+  U64 idx  = d2r_name_map_hash(key) & mask;
+  for (;;) {
+    U64 cur = set->keys[idx];
+    if (cur == key) { return 0; }
+    if (cur == 0) {
+      set->keys[idx] = key;
+      set->count += 1;
+      return 1;
+    }
+    idx = (idx + 1) & mask;
+  }
+}
+
 internal D2R_NameNode *
-d2r_name_parent(HashTable *name_ht, D2R_NameNode *node)
+d2r_name_parent(D2R_NameMap *name_map, D2R_NameNode *node)
 {
   // lexical contexts need no reference walk
   D2R_NameNode *result = node->parent;
@@ -462,7 +561,7 @@ d2r_name_parent(HashTable *name_ht, D2R_NameNode *node)
       SLLStackPush(tasks, fallback);
       for EachElement(ref_idx, t->node->ref_offs) {
         U64           off = t->node->ref_offs[ref_idx];
-        D2R_NameNode *ref = off != 0 ? hash_table_search_u64_raw(name_ht, off) : 0;
+        D2R_NameNode *ref = off != 0 ? d2r_name_map_search_node(name_map, off) : 0;
         if (ref != 0) {
           Task *next = push_array(scratch.arena, Task, 1);
           next->node = ref;
@@ -476,7 +575,7 @@ d2r_name_parent(HashTable *name_ht, D2R_NameNode *node)
 }
 
 internal B32
-d2r_name_nodes_share_identity(HashTable *name_ht, D2R_NameNode *a, D2R_NameNode *b)
+d2r_name_nodes_share_identity(D2R_NameMap *name_map, D2R_NameNode *a, D2R_NameNode *b)
 {
   if (a == 0 || b == 0) {
     return 0;
@@ -514,7 +613,7 @@ d2r_name_nodes_share_identity(HashTable *name_ht, D2R_NameNode *a, D2R_NameNode 
 
       for EachElement(ref_idx, t->node->ref_offs) {
         U64           off = t->node->ref_offs[ref_idx];
-        D2R_NameNode *ref = off != 0 ? hash_table_search_u64_raw(name_ht, off) : 0;
+        D2R_NameNode *ref = off != 0 ? d2r_name_map_search_node(name_map, off) : 0;
         if (ref != 0) {
           Task *next = push_array(scratch.arena, Task, 1);
           next->node = ref;
@@ -1037,9 +1136,9 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
   ////////////////////////////
   //- rjf: find all offsets of top-level tag trees across all units
   //
-  HashTable *name_ht                     = 0;
-  U64Array  *unit_name_ref_offs          = 0;
-  Arena     *name_refs_arena             = (make_namespaces && !make_types) ? arena_alloc() : 0;
+  D2R_NameMap *name_map                   = 0;
+  U64Array    *unit_name_ref_offs         = 0;
+  Arena       *name_refs_arena            = (make_namespaces && !make_types) ? arena_alloc() : 0;
   U64Array  *unit_info_root_tag_offs     = 0;
   U64       *unit_tag_counts__first_pass = 0; // includes all tags when collecting name references; otherwise skips sibling-linked descendants
   U64        total_root_tag_count        = 0;
@@ -1092,8 +1191,9 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
       DW2_ParseCtx *unit_parse_ctx = &unit_parse_ctxs[unit_idx];
       
       //- rjf: gather all offsets of root-level trees
-      D2R_UnitTagTreeOffChunkList tree_offs = {0};
+      D2R_UnitTagTreeOffChunkList tree_offs     = {0};
       D2R_UnitTagTreeOffChunkList name_ref_offs = {0};
+      D2R_U64Set                  unit_ref_set  = {0};
       S64 depth = 0;
       for(U64 off = unit_info_tag_range.min; contains_1u64(unit_info_tag_range, off);)
       {
@@ -1122,7 +1222,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         off += dw2_read_tag(scratch3.arena, raw, unit_parse_ctx, raw->sec[DW_SectionKind_Info].data, off, &tag);
         unit_tag_counts__first_pass[unit_idx] += 1;
 
-        // collect only references used by naming records
+        // collect only unique references used by naming records in this unit
         if (name_refs_arena != 0 &&
             (dw_tag_is_name_container(tag.kind) ||
              (make_inline_sites && tag.kind == DW_TagKind_InlinedSubroutine) ||
@@ -1131,7 +1231,8 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           U64 ref_offs[3];
           d2r_name_refs_from_tag(unit_parse_ctx, unit_info_tag_range, &tag, ref_offs);
           for EachElement(ref_idx, ref_offs) {
-            if (ref_offs[ref_idx] != 0) {
+            U64 ref_off = ref_offs[ref_idx];
+            if (ref_off != 0 && d2r_u64_set_insert(scratch2.arena, &unit_ref_set, ref_off)) {
               D2R_UnitTagTreeOffChunkNode *chunk = name_ref_offs.last;
               if (chunk == 0 || chunk->count >= chunk->cap) {
                 chunk = push_array(scratch2.arena, D2R_UnitTagTreeOffChunkNode, 1);
@@ -1140,7 +1241,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                 SLLQueuePush(name_ref_offs.first, name_ref_offs.last, chunk);
                 name_ref_offs.chunk_count += 1;
               }
-              chunk->v[chunk->count] = ref_offs[ref_idx];
+              chunk->v[chunk->count] = ref_off;
               chunk->count += 1;
               name_ref_offs.total_count += 1;
             }
@@ -1217,18 +1318,23 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         for EachIndex(unit_idx, unit_count) {
           total_ref_count += unit_name_ref_offs[unit_idx].count;
         }
-        name_ht = hash_table_init(scratch.arena, total_ref_count/2 + 1);
-        for EachIndex(unit_idx, unit_count) {
-          U64Array ref_offs = unit_name_ref_offs[unit_idx];
-          for EachIndex(ref_idx, ref_offs.count) {
-            U64 ref_off = ref_offs.v[ref_idx];
-            if (hash_table_search_u64(name_ht, ref_off) == 0) {
-              hash_table_push_u64_raw(scratch.arena, name_ht, ref_off, 0);
-            }
-          }
+        U64 cap = u64_up_to_pow2(Max(16, total_ref_count * 2));
+        name_map        = push_array(scratch.arena, D2R_NameMap, 1);
+        name_map->cap   = cap;
+        name_map->mask  = cap - 1;
+        name_map->slots = push_array(scratch.arena, D2R_NameMapSlot, cap);
+      }
+      lane_sync_u64(&name_map, 0);
+
+      Rng1U64 ref_unit_range = lane_range(unit_count);
+      for EachInRange(unit_idx, ref_unit_range) {
+        U64Array ref_offs = unit_name_ref_offs[unit_idx];
+        for EachIndex(ref_idx, ref_offs.count) {
+          d2r_name_map_insert_key_atomic(name_map, ref_offs.v[ref_idx]);
         }
       }
-      lane_sync_u64(&name_ht, 0);
+      lane_sync();
+
       arena_release(name_refs_arena);
       name_refs_arena = 0;
       unit_name_ref_offs = 0;
@@ -4447,7 +4553,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             if (is_name_container || is_member_identity || new_symbol != 0 || new_inline_site != 0) {
               d2r_name_refs_from_tag(unit_parse_ctx, unit_info_tag_range, &tag, name_ref_offs);
 
-              BucketNode *target = hash_table_search_u64(name_ht, start_off);
+              D2R_NameMapSlot *target = d2r_name_map_search_slot(name_map, start_off);
               if (tag.kind == DW_TagKind_Namespace || new_symbol != 0 || new_inline_site != 0 || target != 0) {
                 D2R_NameNode   *parent_context = 0;
                 D2R_ParentNode *pending        = 0;
@@ -4500,7 +4606,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                   }
                 }
                 if (target != 0) {
-                  target->v.value_raw = n;
+                  target->val = n;
                 }
                 if (is_name_container) {
                   name_context = n;
@@ -5213,7 +5319,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         HashMap visited = {0};
         String8 name    = {0};
         for (D2R_NameNode *origin = n; origin != 0 && origin->ns != 0;
-             origin = origin->ref_offs[2] != 0 ? hash_table_search_u64_raw(name_ht, origin->ref_offs[2]) : 0) {
+             origin = origin->ref_offs[2] != 0 ? d2r_name_map_search_node(name_map, origin->ref_offs[2]) : 0) {
           if (hash_map_search_u64_u64(&visited, origin->info_off)) {
             break;
           }
@@ -5230,8 +5336,8 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         n->ns->parent_scope = 0;
         n->ns->parent_namespace = 0;
         HashMap visited_parents = {0};
-        for (D2R_NameNode *parent = d2r_name_parent(name_ht, n); parent != 0;
-             parent = d2r_name_parent(name_ht, parent)) {
+        for (D2R_NameNode *parent = d2r_name_parent(name_map, n); parent != 0;
+             parent = d2r_name_parent(name_map, parent)) {
           if (parent == n || hash_map_search_u64_u64(&visited_parents, parent->info_off)) {
             break;
           }
@@ -5270,7 +5376,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           for EachElement(ref_idx, n->ref_offs) {
             U64 off = n->ref_offs[ref_idx];
             if (off != 0) {
-              origin = hash_table_search_u64_raw(name_ht, off);
+              origin = d2r_name_map_search_node(name_map, off);
               if (origin != 0) { break; }
             }
           }
@@ -5279,7 +5385,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             String8List parts = {0};
             str8_list_push(temp.arena, &parts, n->inline_site->name);
             HashMap visited = {0};
-            for (D2R_NameNode *parent = d2r_name_parent(name_ht, origin); parent != 0; parent = d2r_name_parent(name_ht, parent)) {
+            for (D2R_NameNode *parent = d2r_name_parent(name_map, origin); parent != 0; parent = d2r_name_parent(name_map, parent)) {
               if (hash_map_search_u64_u64(&visited, parent->info_off)) {
                 break;
               }
@@ -5331,7 +5437,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
         }
 
         B32 found_scope = (symbol->container_scope == 0);
-        for (D2R_NameNode *parent = d2r_name_parent(name_ht, n); parent != 0; parent = d2r_name_parent(name_ht, parent)) {
+        for (D2R_NameNode *parent = d2r_name_parent(name_map, n); parent != 0; parent = d2r_name_parent(name_map, parent)) {
           if (hash_map_search_u64_u64(&visited, parent->info_off)) {
             break;
           }
@@ -5339,7 +5445,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
 
           if (scope_owner != 0 &&
               (parent->symbol == scope_owner ||
-               d2r_name_nodes_share_identity(name_ht, scope_node, parent))) {
+               d2r_name_nodes_share_identity(name_map, scope_node, parent))) {
             found_scope = 1;
             break;
           }
