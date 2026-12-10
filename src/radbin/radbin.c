@@ -126,6 +126,8 @@ rb_breakpad_help(void)
   fprintf(stderr, "                     then remove it without changing the remaining path.\n");
   fprintf(stderr, "                     Unmatched paths are unchanged; no filesystem lookups are performed.\n");
   fprintf(stderr, "                     Example: \"-breakpad_strip_path_prefix:c:\\devel\\projects\"\n");
+  fprintf(stderr, "    --breakpad_multiple_symbols\n");
+  fprintf(stderr, "                     Emit the 'm' marker on PUBLIC records with multiple aliased symbols.\n");
   fprintf(stderr, "\n");
 
   rb_print_help_divider(s("Description"));
@@ -577,7 +579,8 @@ internal String8List
 rb_breakpad_public_records(Arena      *arena,
                            RDI_Parsed *rdi,
                            RB_File    *exe,
-                           RB_File    *dbg)
+                           RB_File    *dbg,
+                           B32         emit_multiple_marker)
 {
   String8List result  = {0};
   Temp        scratch = scratch_begin(&arena, 1);
@@ -723,7 +726,7 @@ rb_breakpad_public_records(Arena      *arena,
       for (; end < count && symbols[end].voff == symbols[idx].voff; end += 1) {
         aliases |= ! str8_match(symbols[idx].name, symbols[end].name, 0);
       }
-      str8_list_pushf(arena, &result, "PUBLIC %s%I64x 0 %S\n", aliases ? "m " : "", symbols[idx].voff, symbols[idx].name);
+      str8_list_pushf(arena, &result, "PUBLIC %s%I64x 0 %S\n", (emit_multiple_marker && aliases) ? "m " : "", symbols[idx].voff, symbols[idx].name);
       idx = end;
     }
   }
@@ -1286,6 +1289,7 @@ rb_emit_breakpad(Arena       *arena,
                  RB_File     *dbg,
                  String8      module_name_override,
                  String8      strip_prefix,
+                 B32          emit_multiple_marker,
                  String8List *out_blobs)
 {
   Temp scratch = scratch_begin(&arena, 1);
@@ -1343,7 +1347,7 @@ rb_emit_breakpad(Arena       *arena,
       debug_id = str8f(arena, "%S0", rb_hex_upper_from_data(scratch.arena, str8_array_fixed(exe->macho.uuid)));
     } else if (exe != 0 && exe->format == RB_FileFormat_ELF) {
       RB_File *elf_dbg = dbg != 0 ? dbg : exe;
-      os  = s("linux");
+      os  = s("Linux");
       cpu = rb_breakpad_cpu_from_arch(arch_from_elf_machine(exe->elf.hdr.e_machine));
       if (cpu.size == 0) {
         log_user_errorf("unsupported ELF machine %u\n", exe->elf.hdr.e_machine);
@@ -1597,7 +1601,7 @@ rb_emit_breakpad(Arena       *arena,
         str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->lane_func_dumps[ln_idx]);
       }
       ProfScope("dump PUBLIC records") {
-        String8List publics = rb_breakpad_public_records(arena, rdi, exe, dbg);
+        String8List publics = rb_breakpad_public_records(arena, rdi, exe, dbg, emit_multiple_marker);
         str8_list_concat_in_place(&p2b_shared->dump, &publics);
       }
     }
@@ -1991,9 +1995,10 @@ rb_thread_entry_point(void *p)
       goto exit;
     }
 
-    B32     breakpad_subset       = output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_Stripped;
-    String8 breakpad_strip_prefix = cmd_line_string(cmdline, s("breakpad_strip_path_prefix"));
-    String8 breakpad_module_name  = cmd_line_string(cmdline, s("breakpad_module_name"));
+    B32     breakpad_subset           = output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_Stripped;
+    String8 breakpad_strip_prefix     = cmd_line_string(cmdline, s("breakpad_strip_path_prefix"));
+    String8 breakpad_module_name      = cmd_line_string(cmdline, s("breakpad_module_name"));
+    B32     breakpad_multiple_symbols = cmd_line_has_flag(cmdline, s("breakpad_multiple_symbols"));
     if (output_kind == RB_OutputKind_Breakpad) {
       if (cmd_line_has_flag(cmdline, s("breakpad_strip_path_prefix")) && breakpad_strip_prefix.size == 0) {
         if (lane_idx() == 0) {
@@ -2399,7 +2404,7 @@ rb_thread_entry_point(void *p)
     } break;
 
     case RB_OutputKind_Breakpad: {
-      if ( ! rb_emit_breakpad(arena, flat_rdi, selected.exe, selected.dbg, breakpad_module_name, breakpad_strip_prefix, &output_blobs)) {
+      if ( ! rb_emit_breakpad(arena, flat_rdi, selected.exe, selected.dbg, breakpad_module_name, breakpad_strip_prefix, breakpad_multiple_symbols, &output_blobs)) {
         goto exit;
       }
     } break;
