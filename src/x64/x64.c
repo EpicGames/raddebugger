@@ -66,23 +66,29 @@ x64_cpuid_ex(U32 leaf, U32 sub_leaf, U32 *eax, U32 *ebx, U32 *ecx, U32 *edx)
 ////////////////////////////////
 //~ fxsave/xsave
 
-#if ARCH_X64
 internal B32
 x64_is_xsave_supported(void)
 {
+#if ARCH_X64
   U32 ecx = 0;
   x64_cpuid(1, 0, 0, &ecx, 0);
   return !!(ecx & (1 << 26));
+#else
+  return 0;
+#endif
 }
 
 internal U32
 x64_get_xsave_size(void)
 {
+#if ARCH_X64
   U32 xsave_size = 0;
   x64_cpuid_ex(0xd, 0, 0, &xsave_size, 0, 0);
   return xsave_size;
+#else
+  return 0;
+#endif
 }
-#endif // ARCH_X64
 
 internal U16
 x64_xsave_tag_word_from_real_tag_word(U16 ftw)
@@ -97,11 +103,11 @@ x64_xsave_tag_word_from_real_tag_word(U16 ftw)
   return compact;
 }
 
-#if ARCH_X64
 internal U32
 x64_xsave_offset_from_feature_flag(U64 xcr0, X64_XStateComponentIdx comp_idx)
 {
   U32 offset = 0;
+#if ARCH_X64
   if (xcr0 & (1 << comp_idx)) {
     if(comp_idx == X64_XStateComponentIdx_FP) {
       offset = 0;
@@ -111,6 +117,10 @@ x64_xsave_offset_from_feature_flag(U64 xcr0, X64_XStateComponentIdx comp_idx)
       x64_cpuid_ex(0xd, comp_idx, 0, &offset, 0, 0);
     }
   }
+#else
+  (void)xcr0;
+  (void)comp_idx;
+#endif
   return offset;
 }
 
@@ -118,6 +128,7 @@ internal X64_XSaveLayout
 x64_get_xsave_layout(U64 xcr0)
 {
   X64_XSaveLayout xsave_layout = {0};
+#if ARCH_X64
   xsave_layout.x87_offset       = x64_xsave_offset_from_feature_flag(xcr0, X64_XStateComponentIdx_FP);
   xsave_layout.sse_offset       = x64_xsave_offset_from_feature_flag(xcr0, X64_XStateComponentIdx_SSE);
   xsave_layout.avx_offset       = x64_xsave_offset_from_feature_flag(xcr0, X64_XStateComponentIdx_AVX);
@@ -137,9 +148,11 @@ x64_get_xsave_layout(U64 xcr0)
   xsave_layout.hwp_offset       = x64_xsave_offset_from_feature_flag(xcr0, X64_XStateComponentIdx_HWP);
   xsave_layout.tile_cfg_offset  = x64_xsave_offset_from_feature_flag(xcr0, X64_XStateComponentIdx_TILECFG);
   xsave_layout.tile_data_offset = x64_xsave_offset_from_feature_flag(xcr0, X64_XStateComponentIdx_TILEDATA);
+#else
+  (void)xcr0;
+#endif
   return xsave_layout;
 }
-#endif // ARCH_X64
 
 ////////////////////////////////
 //~ Debug Control Register

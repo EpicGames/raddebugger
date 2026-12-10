@@ -243,8 +243,6 @@
 
 #if !ARCH_X64 && !ARCH_ARM64
 # error You tried to build with an unsupported architecture. Only x64 and ARM64 hosts are supported.
-#elif ARCH_ARM64 && !OS_MAC
-# error ARM64 hosts are currently supported only on macOS.
 #endif
 
 ////////////////////////////////

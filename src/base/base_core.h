@@ -258,7 +258,7 @@
 
 #if COMPILER_MSVC
 # include <intrin.h>
-# if ARCH_X64
+# if ARCH_X64 || ARCH_ARM64
 #  define ins_atomic_u128_eval_cond_assign(x,k,c) (B32)_InterlockedCompareExchange128((__int64 *)(x), ((__int64 *)&(k))[1], ((__int64 *)&(k))[0], (__int64 *)(c))
 #  define ins_atomic_u64_eval(x)                  (U64)__iso_volatile_load64((__int64*)(x))
 #  define ins_atomic_u64_inc_eval(x)              _InterlockedIncrement64((__int64 *)(x))

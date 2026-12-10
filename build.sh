@@ -4,9 +4,24 @@ cd "$(dirname "$0")"
 
 # --- Platform & Arguments ----------------------------------------------------
 platform="$(uname -s)"
-arch="$(uname -m)"
+host_arch="$(uname -m)"
+case "$host_arch" in
+  x86_64)        host_arch="x64" ;;
+  aarch64|arm64) host_arch="arm64" ;;
+esac
 auto_compile_flags=""
 for arg in "$@"; do declare $arg='1'; done
+arch="$host_arch"
+if [[ "${x64:-0}" == "1" && "${arm64:-0}" == "1" ]]; then
+  if [[ "$platform" != "Darwin" ]]; then
+    echo "ERROR: x64 and arm64 cannot be combined on $platform" >&2
+    exit 1
+  fi
+  arch="universal"
+elif [[ "${x64:-0}"   == "1" ]]; then arch="x64"
+elif [[ "${arm64:-0}" == "1" ]]; then arch="arm64"
+fi
+echo "[$arch]"
 if [[ "$#" == "0" || ( "$#" == "1" && "${release:-0}" == "1" ) ]]; then
   if [[ "$platform" == "Darwin" ]]; then radbin='1'; else raddbg='1'; fi
 fi
@@ -34,19 +49,21 @@ cc_link="-lpthread -lm"
 
 if [[ "$platform" == "Darwin" ]]; then
   cc_common="$cc_common -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET:-11.0}"
-  if [[ "$arch" == "x86_64" ]]; then
-    cc_cflags_clang="$cc_cflags_clang -msse2"
+  if   [[ "$arch" == "universal" ]]; then cc_target_flags="-arch x86_64 -arch arm64"
+  elif [[ "$arch" == "x64"       ]]; then cc_target_flags="-arch x86_64"
+  else                                    cc_target_flags="-arch arm64"
   fi
+  cc_target_link=""
 else
   cc_common="$cc_common -D_GNU_SOURCE"
-  if [[ "$arch" == "x86_64" ]]; then
-    cc_cflags_clang="$cc_cflags_clang"
-  fi
   cc_link="$cc_link -lrt -ldl"
+  if [[ "$arch" == "x64" ]]; then linux_arch="x86_64"; else linux_arch="aarch64"; fi
+  cc_target_flags=""
+  cc_target_link=""
 fi
 
-cc_debug="-g -O0 -DBUILD_DEBUG=1 ${cc_common}"
-cc_release="-g -O2 -DBUILD_DEBUG=0 ${cc_common}"
+cc_debug="-O0 -DBUILD_DEBUG=1 ${cc_common}"
+cc_release="-O2 -DBUILD_DEBUG=0 ${cc_common}"
 
 # --- Per-Build Settings ------------------------------------------------------
 cc_link_dll="-fPIC"
@@ -71,17 +88,36 @@ cc_icon="-DLNX_WM_ICON=1"
 # --- Choose Compile/Link Lines -----------------------------------------------
 if   [[ "${gcc:-0}"   == "1" ]]; then
   echo "[gcc compile]";
-  compiler="${CC:-gcc} $cc_cflags_gcc";
-  ar="${AR:-ar}";
+  host_compiler="${CC:-gcc} $cc_cflags_gcc";
+  if [[ "$platform" != "Darwin" && "$arch" != "$host_arch" ]]; then
+    compiler="${CC:-${linux_arch}-linux-gnu-gcc} $cc_cflags_gcc";
+    ar="${AR:-${linux_arch}-linux-gnu-ar}";
+  else
+    compiler="${CC:-gcc} $cc_cflags_gcc $cc_target_flags";
+    ar="${AR:-ar}";
+  fi
 elif [[ "${clang:-1}" == "1" ]]; then
   echo "[clang compile]";
-  compiler="${CC:-clang} $cc_cflags_clang";
+  host_compiler="${CC:-clang} $cc_cflags_clang";
+  if [[ "$platform" != "Darwin" && "$arch" != "$host_arch" ]]; then
+    cc_target_flags="-target ${linux_arch}-linux-gnu";
+    cc_target_link="-fuse-ld=lld";
+  fi
+  compiler="${CC:-clang} $cc_cflags_clang $cc_target_flags";
   if [[ "$platform" == "Darwin" ]]; then
     ar="${AR:-ar}";
   else
-      ar="${AR:-llvm-ar}"
-  fi;
+    ar="${AR:-llvm-ar}";
+  fi
 fi
+
+archive() {
+  if [[ "$platform" == "Darwin" ]]; then
+    libtool -static -o "$1" "${@:2}"
+  else
+    "$ar" rcs "$1" "${@:2}"
+  fi
+}
 
 if   [[ "${release:-0}" == "1" ]]; then echo "[release mode]"; compile="$compiler $cc_release";
 elif [[ "${debug:-1}"   == "1" ]]; then echo "[debug mode]";   compile="$compiler $cc_debug";
@@ -91,8 +127,10 @@ oodle_flags=()
 compile() {
   if [[ "$platform" == "Darwin" ]]; then
     $compile "${oodle_flags[@]+"${oodle_flags[@]}"}" "$@"
+  elif [[ "$arch" == "x64" ]]; then
+    $compile "${oodle_flags[@]+"${oodle_flags[@]}"}" $cc_target_link -Wl,--start-group "$@" blake3.a -latomic -Wl,--end-group
   else
-    $compile "${oodle_flags[@]+"${oodle_flags[@]}"}" -Wl,--start-group "$@" blake3.a -latomic -Wl,--end-group
+    $compile "${oodle_flags[@]+"${oodle_flags[@]}"}" $cc_target_link -Wl,--start-group "$@" -latomic -Wl,--end-group
   fi
 }
 
@@ -101,18 +139,18 @@ mkdir -p build local
 
 # --- Build & Run Metaprogram -------------------------------------------------
 cd build
-if [[ ! -f metagen ]]; then meta='1'; fi
-if [[ "${meta:-0}" == "1" ]]; then
-  echo "[building metagen]"
-  $compiler $cc_debug ../src/metagen/metagen_main.c $cc_link -o metagen
-fi
 if [[ -z "${no_meta+x}" ]]; then
+  if [[ ! -f metagen ]]; then meta='1'; fi
+  if [[ "${meta:-0}" == "1" ]]; then
+    echo "[building metagen]"
+    $host_compiler $cc_debug ../src/metagen/metagen_main.c $cc_link -o metagen
+  fi
   ./metagen
 fi
 cd ..
 
 # --- Assemble BLAKE3 ---------------------------------------------------------
-if [[ "$platform" != "Darwin" && ! -f "build/blake3.a" ]]; then
+if [[ "$platform" != "Darwin" && "$arch" == "x64" && ! -f "build/blake3.a" ]]; then
   echo "[assembling blake3]"
   $compiler -c -g -o build/blake3_sse2_x86-64_unix.o   src/third_party/blake3/blake3_sse2_x86-64_unix.S
   $compiler -c -g -o build/blake3_sse41_x86-64_unix.o  src/third_party/blake3/blake3_sse41_x86-64_unix.S
@@ -122,15 +160,16 @@ if [[ "$platform" != "Darwin" && ! -f "build/blake3.a" ]]; then
 fi
 
 # --- Assemble zstd -----------------------------------------------------------
+zstd_lib="zstd_${arch}.a"
 need_zstd=0
 for target in raddbg raddbg_non_graphical radlink radbin torture; do
   if [[ "${!target:-0}" == "1" ]]; then need_zstd=1; fi
 done
-if [[ "$need_zstd" == "1" && ! -f "build/zstd.a" ]]; then
-  echo "[building zstd]"
+if [[ "$need_zstd" == "1" && ! -f "build/$zstd_lib" ]]; then
+  echo "[building $zstd_lib]"
   cd build
-  $compiler $cc_release -c ../src/third_party/zstd/zstd.c -o zstd.o
-  $ar rcs zstd.a zstd.o
+  $compiler $cc_release -c ../src/third_party/zstd/zstd_build.c -o "zstd_${arch}.o"
+  archive "$zstd_lib" "zstd_${arch}.o"
   cd ..
 fi
 
@@ -176,14 +215,14 @@ cd build
 if [[ "${radcobj:-0}" == "1" ]]; then
   didbuild=1
   $compile "${oodle_flags[@]+"${oodle_flags[@]}"}" -fPIC -c ../src/linker/radcobj_main.c -o radcobj.o
-  $ar rcs libradcobj.a radcobj.o
+  archive libradcobj.a radcobj.o
 fi
-if [[ "${raddbg:-0}"               == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/raddbg/raddbg_main.c zstd.a $cc_icon $cc_link $cc_os_gfx $cc_render $cc_font_provider -o raddbg; fi
-if [[ "${raddbg_non_graphical:-0}" == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/raddbg/raddbg_main.c zstd.a -DWM_STUB=1 -DR_BACKEND=R_BACKEND_STUB $cc_link $cc_os_gfx $cc_render $cc_font_provider -o raddbg_non_graphical; fi
+if [[ "${raddbg:-0}"               == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/raddbg/raddbg_main.c "$zstd_lib" $cc_icon $cc_link $cc_os_gfx $cc_render $cc_font_provider -o raddbg; fi
+if [[ "${raddbg_non_graphical:-0}" == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/raddbg/raddbg_main.c "$zstd_lib" -DWM_STUB=1 -DR_BACKEND=R_BACKEND_STUB $cc_link $cc_os_gfx $cc_render $cc_font_provider -o raddbg_non_graphical; fi
 if [[ "${raddbg_server:-0}"        == "1" ]]; then didbuild=1 && compile ../src/raddbg_server/raddbg_server_main.c $cc_link -o raddbg_server; fi
-if [[ "${radbin:-0}"               == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/radbin/radbin_main.c zstd.a $cc_link -o radbin; fi
-if [[ "${radlink:-0}"              == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/linker/lnk.c zstd.a $cc_link -o radlink; fi
-if [[ "${torture:-0}"              == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/torture/torture_main.c zstd.a $cc_link $cc_os_gfx $cc_render $cc_font_provider -o torture; fi
+if [[ "${radbin:-0}"               == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/radbin/radbin_main.c "$zstd_lib" $cc_link -o radbin; fi
+if [[ "${radlink:-0}"              == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/linker/lnk.c "$zstd_lib" $cc_link -o radlink; fi
+if [[ "${torture:-0}"              == "1" ]]; then didbuild=1 && compile -DRDI_USE_ZSTD=1 ../src/torture/torture_main.c "$zstd_lib" $cc_link $cc_os_gfx $cc_render $cc_font_provider -o torture; fi
 if [[ "${ryan_scratch:-0}"         == "1" ]]; then didbuild=1 && compile ../src/scratch/ryan_scratch.c $cc_link $cc_os_gfx $cc_render $cc_font_provider -o ryan_scratch; fi
 cd ..
 
