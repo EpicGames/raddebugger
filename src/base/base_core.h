@@ -68,6 +68,12 @@
 # error no_inline not defined for this compiler.
 #endif
 
+#if (COMPILER_CLANG || COMPILER_GCC) && ARCH_X64
+# define target_cx16 no_inline __attribute__((target("cx16")))
+#else
+# define target_cx16
+#endif
+
 ////////////////////////////////
 //~ rjf: Linkage Keyword Macros
 
@@ -277,7 +283,11 @@
 #  include <immintrin.h>
 #  include <emmintrin.h>
 # endif
-#  define ins_atomic_u128_eval_cond_assign(x,k,c) (B32)__atomic_compare_exchange_n((__int128 *)(x),(__int128 *)(c),*(__int128 *)(k),0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)
+#  define ins_atomic_u128_eval_cond_assign(x,k,c) ({                                \
+	__int128 _e = *(__int128 *)(c);                                                   \
+	__int128 _p = __sync_val_compare_and_swap((__int128 *)(x), _e, *(__int128 *)(k)); \
+	B32 _ok = (_p == _e);                                                             \
+	if ( ! _ok) { *(__int128 *)(c) = _p; } _ok; })
 #  define ins_atomic_u64_eval(x)                  __atomic_load_n((U64 *)(x), __ATOMIC_SEQ_CST)
 #  define ins_atomic_u64_inc_eval(x)              __atomic_add_fetch((U64 *)(x), 1, __ATOMIC_SEQ_CST)
 #  define ins_atomic_u64_dec_eval(x)              __atomic_sub_fetch((U64 *)(x), 1, __ATOMIC_SEQ_CST)

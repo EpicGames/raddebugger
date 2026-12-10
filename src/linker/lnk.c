@@ -3077,7 +3077,7 @@ lnk_reloc_ref_batch_list_pop(LNK_RelocRefsBatchList *list)
   return old_head.node;
 }
 
-internal LNK_RelocRefsBatch *
+internal target_cx16 LNK_RelocRefsBatch *
 lnk_reloc_ref_batch_list_pop_atomic(LNK_RelocRefsBatchList *list)
 {
   LNK_RelocRefsBatchPointer old_head = { .node = ins_atomic_ptr_eval(&list->head.node), .tag = ins_atomic_u64_eval(&list->head.tag) };
@@ -3089,7 +3089,7 @@ lnk_reloc_ref_batch_list_pop_atomic(LNK_RelocRefsBatchList *list)
   return old_head.node;
 }
 
-internal void
+internal target_cx16 void
 lnk_reloc_ref_batch_list_concat_in_place_atomic(LNK_RelocRefsBatchList *list, LNK_RelocRefsBatch *first, LNK_RelocRefsBatch *last)
 {
   LNK_RelocRefsBatchPointer old_head = { .node = ins_atomic_ptr_eval(&list->head.node), .tag = ins_atomic_u64_eval(&list->head.tag) };

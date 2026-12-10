@@ -35,11 +35,10 @@ cc_link="-lpthread -lm"
 if [[ "$platform" == "Darwin" ]]; then
   cc_common="$cc_common -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET:-11.0}"
   if [[ "$arch" == "x86_64" ]]; then
-    cc_common="$cc_common -mcx16"
     cc_cflags_clang="$cc_cflags_clang -msse2"
   fi
 else
-  cc_common="$cc_common -mcx16 -D_GNU_SOURCE -Dstrdup=_strdup"
+  cc_common="$cc_common -D_GNU_SOURCE -Dstrdup=_strdup"
   cc_cflags_clang="$cc_cflags_clang -msse2"
   cc_link="$cc_link -lrt -ldl"
 fi
