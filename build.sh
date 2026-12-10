@@ -28,8 +28,8 @@ if [[ -n "$git_hash_full" ]]; then auto_compile_flags="$auto_compile_flags -DBUI
 
 # --- Compile/Link Line Definitions -------------------------------------------
 cc_cflags_gcc=""
-cc_cflags_clang=" -fdiagnostics-absolute-paths -Wno-for-loop-analysis -Wno-incompatible-pointer-types-discards-qualifiers -Wno-initializer-overrides -Wno-compare-distinct-pointer-types -Wno-single-bit-bitfield-constant-conversion -Wno-deprecated-declarations -Wno-writable-strings -Wno-unknown-warning-option -Wno-deprecated-register -Wno-unused-local-typedef"
-cc_common="${auto_compile_flags} -I../src/ -I../local/ -g -Wall -Wno-missing-braces -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-value -D_USE_MATH_DEFINES -Dgnu_printf=printf"
+cc_cflags_clang=" -fdiagnostics-absolute-paths"
+cc_common="${auto_compile_flags} -I../src/ -I../local/ -g -Wall"
 cc_link="-lpthread -lm"
 
 if [[ "$platform" == "Darwin" ]]; then
@@ -38,8 +38,10 @@ if [[ "$platform" == "Darwin" ]]; then
     cc_cflags_clang="$cc_cflags_clang -msse2"
   fi
 else
-  cc_common="$cc_common -D_GNU_SOURCE -Dstrdup=_strdup"
-  cc_cflags_clang="$cc_cflags_clang -msse2"
+  cc_common="$cc_common -D_GNU_SOURCE"
+  if [[ "$arch" == "x86_64" ]]; then
+    cc_cflags_clang="$cc_cflags_clang"
+  fi
   cc_link="$cc_link -lrt -ldl"
 fi
 

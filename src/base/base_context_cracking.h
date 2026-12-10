@@ -254,6 +254,32 @@
 // otherwise compiler will define macros that prevent declarations
 // of intrinsics when included next time
 
+#if COMPILER_CLANG
+# pragma clang diagnostic ignored "-Wunknown-warning-option"
+# pragma clang diagnostic ignored "-Wmissing-braces"
+# pragma clang diagnostic ignored "-Wunused-function"
+# pragma clang diagnostic ignored "-Wunused-parameter"
+# pragma clang diagnostic ignored "-Wwritable-strings"
+# pragma clang diagnostic ignored "-Wmissing-field-initializers"
+# pragma clang diagnostic ignored "-Wunused-value"
+# pragma clang diagnostic ignored "-Wunused-variable"
+# pragma clang diagnostic ignored "-Wunused-local-typedef"
+# pragma clang diagnostic ignored "-Wdeprecated-register"
+# pragma clang diagnostic ignored "-Wdeprecated-declarations"
+# pragma clang diagnostic ignored "-Wunused-but-set-variable"
+# pragma clang diagnostic ignored "-Wsingle-bit-bitfield-constant-conversion"
+# pragma clang diagnostic ignored "-Wcompare-distinct-pointer-types"
+# pragma clang diagnostic ignored "-Winitializer-overrides"
+# pragma clang diagnostic ignored "-Wincompatible-pointer-types-discards-qualifiers"
+# pragma clang diagnostic ignored "-Wfor-loop-analysis"
+#elif COMPILER_GCC
+# pragma GCC diagnostic ignored "-Wmissing-braces"
+# pragma GCC diagnostic ignored "-Wunused-function"
+# pragma GCC diagnostic ignored "-Wunused-variable"
+# pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+# pragma GCC diagnostic ignored "-Wunused-value"
+#endif
+
 #if ARCH_X64 && COMPILER_CLANG
 #  if defined(__IMMINTRIN_H)
 #    error "include this header before immintrin.h / x86intrin.h / intrin.h"
