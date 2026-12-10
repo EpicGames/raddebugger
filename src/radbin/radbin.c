@@ -1466,7 +1466,8 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
                                U64                      scope_voff_count,
                                RDI_InlineSite          *inline_sites,
                                U64                      inline_site_count,
-                               U32                     *origin_id_from_site_idx,
+                               U32                     *origin_id_from_str_idx,
+                               U64                      string_table_count,
                                U64                      source_file_count,
                                RDI_Scope               *parent_scope,
                                RDI_ParsedLineTable     *parent_line_info,
@@ -1513,7 +1514,8 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
         if (call_file_idx != 0 && call_file_idx < source_file_count) {
           call_file_id = (S64)(call_file_idx - 1);
         }
-        U32 origin_id = origin_id_from_site_idx[child->inline_site_idx];
+        U32 name_idx  = site->name_string_idx < string_table_count ? site->name_string_idx : 0;
+        U32 origin_id = origin_id_from_str_idx[name_idx];
 
         String8List parts = {0};
         str8_list_pushf(rng_temp.arena, &parts, "INLINE %u %u %I64d %u", nest_level, call_line, call_file_id, origin_id);
@@ -1536,14 +1538,14 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
 
         // Recurse into nested inlines in DFS order so parent INLINE precedes child INLINE.
         rb_breakpad_emit_inline_scopes(arena, temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
-                                       inline_sites, inline_site_count, origin_id_from_site_idx,
+                                       inline_sites, inline_site_count, origin_id_from_str_idx, string_table_count,
                                        source_file_count, child, &child_info, func_range, nest_level + 1, out, spans);
       }
       scratch_end(rng_temp);
     } else {
       // Lexical block: preserve nest_level and parent_line_info.
       rb_breakpad_emit_inline_scopes(arena, temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
-                                     inline_sites, inline_site_count, origin_id_from_site_idx,
+                                     inline_sites, inline_site_count, origin_id_from_str_idx, string_table_count,
                                      source_file_count, child, parent_line_info, func_range, nest_level, out, spans);
     }
   }
@@ -1568,20 +1570,24 @@ rb_emit_breakpad(Arena       *arena,
     String8List  inline_origin_dumps;
     String8List *lane_func_dumps;
     U64          inline_site_count;
-    U32         *origin_id_from_site_idx;
+    U64          string_table_count;
+    U32         *origin_id_from_str_idx;
   } P2B_Shared;
   P2B_Shared *p2b_shared = 0;
   if (lane_idx() == 0) {
-    U64 inline_site_count = 0;
+    U64 inline_site_count  = 0;
+    U64 string_table_count = 0;
     if (emit_inlines) {
       rdi_table_from_name(rdi, InlineSites, &inline_site_count);
+      rdi_table_from_name(rdi, StringTable, &string_table_count);
     }
-    p2b_shared                    = push_array(arena, P2B_Shared, 1);
-    p2b_shared->lane_file_dumps   = push_array(arena, String8List, lane_count());
-    p2b_shared->lane_func_dumps   = push_array(arena, String8List, lane_count());
-    p2b_shared->inline_site_count = inline_site_count;
+    p2b_shared                     = push_array(arena, P2B_Shared, 1);
+    p2b_shared->lane_file_dumps    = push_array(arena, String8List, lane_count());
+    p2b_shared->lane_func_dumps    = push_array(arena, String8List, lane_count());
+    p2b_shared->inline_site_count  = inline_site_count;
+    p2b_shared->string_table_count = Max(1, string_table_count);
     if (emit_inlines && inline_site_count > 1) {
-      p2b_shared->origin_id_from_site_idx = push_array(scratch.arena, U32, inline_site_count);
+      p2b_shared->origin_id_from_str_idx = push_array(scratch.arena, U32, p2b_shared->string_table_count);
     }
   }
   lane_sync_u64(&p2b_shared, 0);
@@ -1705,7 +1711,8 @@ rb_emit_breakpad(Arena       *arena,
     U64             source_file_count       = 0;
     RDI_SourceFile *source_files            = rdi_table_from_name(rdi, SourceFiles, &source_file_count);
     U64             inline_site_count       = p2b_shared->inline_site_count;
-    U32            *origin_id_from_site_idx = p2b_shared->origin_id_from_site_idx;
+    U64             string_table_count      = p2b_shared->string_table_count;
+    U32            *origin_id_from_str_idx  = p2b_shared->origin_id_from_str_idx;
     RDI_InlineSite *inline_sites            = 0;
     if (emit_inlines) {
       inline_sites = rdi_table_from_name(rdi, InlineSites, &inline_site_count);
@@ -1717,7 +1724,7 @@ rb_emit_breakpad(Arena       *arena,
     U64             scope_voff_count        = 0;
     U64            *scope_voffs             = rdi_table_from_name(rdi, ScopeVOffData, &scope_voff_count);
     Rng1U64         proc_range              = lane_range(proc_count);
-    B32             have_inlines            = emit_inlines && inline_site_count > 1 && origin_id_from_site_idx != 0;
+    B32             have_inlines            = emit_inlines && inline_site_count > 1 && origin_id_from_str_idx != 0;
 
     ProfScope("dump FILE records") {
       if (strip_prefix.size != 0 && !char_is_slash(strip_prefix.str[strip_prefix.size - 1])) {
@@ -1736,22 +1743,90 @@ rb_emit_breakpad(Arena       *arena,
     }
 
     if (have_inlines && lane_idx() == 0) ProfScope("dump INLINE_ORIGIN records") {
-      Temp       origin_temp = temp_begin(scratch.arena);
-      HashTable *origin_ht   = hash_table_init(origin_temp.arena, Max(16, (inline_site_count * 3) / 4));
-      U32        next_origin = 0;
+      Temp origin_temp = temp_begin(scratch.arena);
+      U64  string_offs_count = 0;
+      U32 *string_offs       = rdi_table_from_name(rdi, StringTable, &string_offs_count);
+      U64  string_data_size  = 0;
+      U8  *string_data       = rdi_table_from_name(rdi, StringData, &string_data_size);
+
+      // origin_id_from_str_idx temporarily stores (origin_id + 1); 0 means unseen
+      U32 next_origin          = 0;
+      U32 omitted_origin_plus1 = 0;
+      U64 buf_cap  = MB(4);
+      U8 *buf      = push_array_no_zero(arena, U8, buf_cap);
+      U64 buf_used = 0;
+
+      String8 prefix       = s("INLINE_ORIGIN ");
+      String8 omitted_name = s("<name omitted>");
+
       for (U64 site_idx = 1; site_idx < inline_site_count; site_idx += 1) {
-        String8 site_name = str8_from_rdi_string_idx(rdi, inline_sites[site_idx].name_string_idx);
+        U32 name_idx = inline_sites[site_idx].name_string_idx;
+        if (name_idx >= string_table_count) {
+          name_idx = 0;
+        }
+        if (origin_id_from_str_idx[name_idx] != 0) {
+          continue;
+        }
+
+        String8 site_name = {0};
+        if (name_idx < string_offs_count && string_offs_count > 1) {
+          U32 off_raw = string_offs[name_idx];
+          U32 opl_raw = name_idx + 1 < string_offs_count ? string_offs[name_idx + 1] : (U32)string_data_size;
+          U32 opl     = Min(opl_raw, (U32)string_data_size);
+          U32 off     = Min(off_raw, opl);
+          site_name   = str8(string_data + off, opl - off);
+        }
+
+        U32 origin_id = 0;
         if (site_name.size == 0) {
-          site_name = s("<name omitted>");
+          if (omitted_origin_plus1 != 0) {
+            origin_id_from_str_idx[name_idx] = omitted_origin_plus1;
+            continue;
+          }
+          site_name                        = omitted_name;
+          origin_id                        = next_origin++;
+          omitted_origin_plus1             = origin_id + 1;
+          origin_id_from_str_idx[name_idx] = omitted_origin_plus1;
+          if (name_idx != 0 && origin_id_from_str_idx[0] == 0) {
+            origin_id_from_str_idx[0] = omitted_origin_plus1;
+          }
+        } else {
+          origin_id                        = next_origin++;
+          origin_id_from_str_idx[name_idx] = origin_id + 1;
         }
-        U64 origin_id = 0;
-        if ( ! hash_table_search_string_u64(origin_ht, site_name, &origin_id)) {
-          origin_id = next_origin++;
-          hash_table_push_string_u64(origin_temp.arena, origin_ht, site_name, origin_id);
-          str8_list_pushf(arena, &p2b_shared->inline_origin_dumps, "INLINE_ORIGIN %I64u %S\n", origin_id, site_name);
+
+        Temp    num_temp = temp_begin(origin_temp.arena);
+        String8 num_str  = str8_from_u64(num_temp.arena, origin_id, 10, 0, 0);
+        U64     line_len = prefix.size + num_str.size + 1 + site_name.size + 1;
+        if (buf_used + line_len > buf_cap) {
+          if (buf_used != 0) {
+            str8_list_push(arena, &p2b_shared->inline_origin_dumps, str8(buf, buf_used));
+          }
+          buf_cap  = Max(MB(4), line_len);
+          buf      = push_array_no_zero(arena, U8, buf_cap);
+          buf_used = 0;
         }
-        origin_id_from_site_idx[site_idx] = (U32)origin_id;
+        U8 *dst = buf + buf_used;
+        MemoryCopy(dst, prefix.str, prefix.size);       dst += prefix.size;
+        MemoryCopy(dst, num_str.str, num_str.size);     dst += num_str.size;
+        *dst++ = ' ';
+        MemoryCopy(dst, site_name.str, site_name.size); dst += site_name.size;
+        *dst++ = '\n';
+        buf_used += line_len;
+        temp_end(num_temp);
       }
+
+      if (buf_used != 0) {
+        str8_list_push(arena, &p2b_shared->inline_origin_dumps, str8(buf, buf_used));
+      }
+
+      // convert stored (origin_id + 1) to 0-based origin_id
+      for EachIndex(std_idx, string_table_count) {
+        if (origin_id_from_str_idx[str_idx] != 0) {
+          origin_id_from_str_idx[str_idx] -= 1;
+        }
+      }
+
       temp_end(origin_temp);
     }
     if (have_inlines) {
@@ -1803,7 +1878,7 @@ rb_emit_breakpad(Arena       *arena,
             rb_breakpad_line_spans_append_from_table(inline_temp.arena, &line_info, voff_range.min, voff_range.max, source_file_count, &spans);
             rb_breakpad_emit_inline_scopes(arena, inline_temp.arena, rdi, scopes, scope_count,
                                            scope_voffs, scope_voff_count, inline_sites, inline_site_count,
-                                           origin_id_from_site_idx, source_file_count,
+                                           origin_id_from_str_idx, string_table_count, source_file_count,
                                            root_scope, &line_info, voff_range, 0, out, &spans);
             for EachIndex(s_idx, spans.count) {
               RB_BreakpadLineSpan span = spans.v[s_idx];
