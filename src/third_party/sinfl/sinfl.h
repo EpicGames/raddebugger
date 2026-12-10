@@ -161,7 +161,7 @@ sinfl_load64(const void *p) {
 
 static SINFL_FORCE_INLINE unsigned
 sinfl_rev(unsigned code, unsigned L) {
-#if defined(SINFL_ARM64) && (defined(__GNUC__) || defined(__clang__))
+#if defined(SINFL_ARM64) && defined(__clang__)
   return __builtin_arm_rbit(code) >> (32 - L);
 #else
   return (unsigned)SINFL_BITREV16((unsigned short)code) >> (16 - L);
@@ -883,7 +883,8 @@ sinfl_adler32(unsigned adler, const unsigned char *in, size_t len) {
     if (remaining >= 16) {
       uint32x4_t v_s2 = vdupq_n_u32(0);
       uint32x4_t v_s1_vsum = vdupq_n_u32(0);
-      const uint8x16_t v_weights = {16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1};
+      static const unsigned char weights[16] = {16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1};
+      const uint8x16_t v_weights = vld1q_u8(weights);
       while (remaining >= 16) {
         uint8x16_t v_data = vld1q_u8(in);
         v_s2 = vaddq_u32(v_s2, vshlq_n_u32(v_s1_vsum, 4));
