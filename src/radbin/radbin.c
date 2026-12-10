@@ -1290,6 +1290,7 @@ typedef struct RB_BreakpadLineSpan
   U64 voff_opl;
   U32 line_num;
   U32 file_idx;
+  U32 priority;
 } RB_BreakpadLineSpan;
 
 typedef struct RB_BreakpadLineSpanList
@@ -1320,6 +1321,7 @@ rb_breakpad_line_spans_append_from_table(Arena                   *arena,
                                          U64                      range_min,
                                          U64                      range_max,
                                          U64                      source_file_count,
+                                         U32                      priority,
                                          RB_BreakpadLineSpanList *out)
 {
   if (line_info->count == 0 || range_min >= range_max) { return; }
@@ -1330,6 +1332,8 @@ rb_breakpad_line_spans_append_from_table(Arena                   *arena,
       first = line_info->count - 1;
     }
   }
+  U64 prev_opl = 0;
+  B32 has_prev = 0;
   for (U64 line_info_idx = first > 0 ? first - 1 : 0;
        line_info_idx < line_info->count && line_info->voffs[line_info_idx] < range_max;
        line_info_idx += 1) {
@@ -1337,8 +1341,8 @@ rb_breakpad_line_spans_append_from_table(Arena                   *arena,
     U64       line_voff_min = Max(line_info->voffs[line_info_idx], range_min);
     U64       line_voff_opl = Min(line_info->voffs[line_info_idx + 1], range_max);
     if (line->file_idx != 0 && line->file_idx < source_file_count && line_voff_min < line_voff_opl) {
-      if (out->count != 0 && out->v[out->count - 1].voff_opl > line_voff_min) {
-        line_voff_min = out->v[out->count - 1].voff_opl;
+      if (has_prev && prev_opl > line_voff_min) {
+        line_voff_min = prev_opl;
         if (line_voff_min >= line_voff_opl) { continue; }
       }
       rb_breakpad_line_span_list_push(arena, out, (RB_BreakpadLineSpan){
@@ -1346,7 +1350,10 @@ rb_breakpad_line_spans_append_from_table(Arena                   *arena,
         .voff_opl = line_voff_opl,
         .line_num = line->line_num,
         .file_idx = line->file_idx,
+        .priority = priority,
       });
+      prev_opl = line_voff_opl;
+      has_prev = 1;
     }
   }
 }
@@ -1356,92 +1363,97 @@ rb_breakpad_line_span_is_before(void *a, void *b)
 {
   RB_BreakpadLineSpan *l = (RB_BreakpadLineSpan *)a;
   RB_BreakpadLineSpan *r = (RB_BreakpadLineSpan *)b;
-  return l->voff_min < r->voff_min || (l->voff_min == r->voff_min && l->voff_opl < r->voff_opl);
+  if (l->voff_min != r->voff_min) { return l->voff_min < r->voff_min; }
+  if (l->priority != r->priority) { return l->priority < r->priority; }
+  return l->voff_opl > r->voff_opl;
 }
 
 internal void
-rb_breakpad_line_spans_overlay(Arena                   *arena,
-                               RB_BreakpadLineSpanList *base,
-                               RB_BreakpadLineSpan     *over,
-                               U64                      over_count)
+rb_breakpad_line_spans_resolve(Arena *arena, RB_BreakpadLineSpanList *raw_spans, RB_BreakpadLineSpanList *out)
 {
-  if (over_count == 0) { return; }
-  if (over_count > 1) {
-    radsort(over, over_count, rb_breakpad_line_span_is_before);
+  U64 n = raw_spans->count;
+  if (n == 0) { return; }
+  if (n == 1) {
+    rb_breakpad_line_span_list_push(arena, out, raw_spans->v[0]);
+    return;
   }
-  RB_BreakpadLineSpanList merged = {0};
-  U64 bi = 0;
-  U64 oi = 0;
-  U64 bpos = base->count ? base->v[0].voff_min : 0;
-  U64 out_max = 0;
-  while (bi < base->count || oi < over_count) {
-    if (bi < base->count && bpos >= base->v[bi].voff_opl) {
-      bi += 1;
-      if (bi < base->count) { bpos = Max(base->v[bi].voff_min, out_max); }
-      continue;
-    }
-    if (oi < over_count && over[oi].voff_opl <= out_max) {
-      oi += 1;
-      continue;
-    }
-    if (bi >= base->count) {
-      RB_BreakpadLineSpan s = over[oi++];
-      s.voff_min = Max(s.voff_min, out_max);
-      if (s.voff_min < s.voff_opl) {
-        rb_breakpad_line_span_list_push(arena, &merged, s);
-        out_max = s.voff_opl;
+
+  radsort(raw_spans->v, n, rb_breakpad_line_span_is_before);
+
+  // stack invariant: priority non-decreasing and voff_opl strictly decreasing
+  // from bottom to top, so stack[top] is always the active innermost span and
+  // always expires first
+  RB_BreakpadLineSpan  inline_stack[256];
+  RB_BreakpadLineSpan *stack       = inline_stack;
+  U64                  stack_cap   = ArrayCount(inline_stack);
+  U64                  stack_count = 0;
+  U64                  cur_voff    = 0;
+
+  for (U64 idx = 0; idx <= n; idx += 1) {
+    U64 next_voff = idx < n ? raw_spans->v[idx].voff_min : max_U64;
+
+    // pop and emit active spans that end at or before next_voff
+    while (stack_count > 0 && stack[stack_count - 1].voff_opl <= next_voff) {
+      RB_BreakpadLineSpan top = stack[--stack_count];
+      if (cur_voff < top.voff_opl) {
+        top.voff_min = cur_voff;
+        rb_breakpad_line_span_list_push(arena, out, top);
+        cur_voff = top.voff_opl;
       }
-    } else if (oi >= over_count) {
-      RB_BreakpadLineSpan s = base->v[bi];
-      s.voff_min = Max(bpos, out_max);
-      if (s.voff_min < s.voff_opl) {
-        rb_breakpad_line_span_list_push(arena, &merged, s);
-        out_max = s.voff_opl;
+    }
+
+    if (idx == n) { break; }
+
+    RB_BreakpadLineSpan s = raw_spans->v[idx];
+
+    // find insertion slot by priority (higher priority = deeper inline scope)
+    U64 k = stack_count;
+    while (k > 0 && stack[k - 1].priority >= s.priority) {
+      k -= 1;
+    }
+
+    if (k == stack_count) {
+      // nested / highest-priority span becomes active at s.voff_min
+      if (stack_count > 0 && cur_voff < s.voff_min) {
+        RB_BreakpadLineSpan prefix = stack[stack_count - 1];
+        prefix.voff_min = cur_voff;
+        prefix.voff_opl = s.voff_min;
+        rb_breakpad_line_span_list_push(arena, out, prefix);
       }
-      bpos = s.voff_opl;
-    } else {
-      RB_BreakpadLineSpan os = over[oi];
-      os.voff_min = Max(os.voff_min, out_max);
-      if (os.voff_opl <= bpos) {
-        oi += 1;
-        if (os.voff_min < os.voff_opl) {
-          rb_breakpad_line_span_list_push(arena, &merged, os);
-          out_max = os.voff_opl;
-        }
-      } else if (base->v[bi].voff_opl <= os.voff_min) {
-        RB_BreakpadLineSpan s = base->v[bi];
-        s.voff_min = Max(bpos, out_max);
-        if (s.voff_min < s.voff_opl) {
-          rb_breakpad_line_span_list_push(arena, &merged, s);
-          out_max = s.voff_opl;
-        }
-        bpos = s.voff_opl;
+      cur_voff = s.voff_min;
+      while (stack_count > 0 && stack[stack_count - 1].voff_opl <= s.voff_opl) {
+        stack_count -= 1;
+      }
+      if (stack_count == stack_cap) {
+        U64                  new_cap   = stack_cap * 2;
+        RB_BreakpadLineSpan *new_stack = push_array_no_zero(arena, RB_BreakpadLineSpan, new_cap);
+        MemoryCopy(new_stack, stack, sizeof(stack[0]) * stack_count);
+        stack     = new_stack;
+        stack_cap = new_cap;
+      }
+      stack[stack_count++] = s;
+    } else if (stack[k].voff_opl < s.voff_opl) {
+      // lower-priority span extends past the shadowing entries above it
+      U64 keep = k;
+      while (keep > 0 && stack[keep - 1].voff_opl <= s.voff_opl) {
+        keep -= 1;
+      }
+      U64 above_count = stack_count - k;
+      U64 new_count   = keep + 1 + above_count;
+      if (new_count > stack_cap) {
+        U64                  new_cap   = Max(stack_cap * 2, new_count);
+        RB_BreakpadLineSpan *new_stack = push_array_no_zero(arena, RB_BreakpadLineSpan, new_cap);
+        MemoryCopy(new_stack, stack, sizeof(stack[0]) * keep);
+        MemoryCopy(new_stack + keep + 1, stack + k, sizeof(stack[0]) * above_count);
+        stack     = new_stack;
+        stack_cap = new_cap;
       } else {
-        // emit non-overlapping prefix of base before over[oi]
-        U64 bstart = Max(bpos, out_max);
-        if (bstart < os.voff_min) {
-          RB_BreakpadLineSpan prefix = base->v[bi];
-          prefix.voff_min = bstart;
-          prefix.voff_opl = os.voff_min;
-          rb_breakpad_line_span_list_push(arena, &merged, prefix);
-          out_max = prefix.voff_opl;
-        }
-        // emit over[oi] and advance base past it
-        oi += 1;
-        if (os.voff_min < os.voff_opl) {
-          rb_breakpad_line_span_list_push(arena, &merged, os);
-          out_max = os.voff_opl;
-        }
-        while (bi < base->count && base->v[bi].voff_opl <= out_max) {
-          bi += 1;
-        }
-        if (bi < base->count) {
-          bpos = Max(base->v[bi].voff_min, out_max);
-        }
+        MemoryCopy(stack + keep + 1, stack + k, sizeof(stack[0]) * above_count);
       }
+      stack[keep] = s;
+      stack_count = new_count;
     }
   }
-  *base = merged;
 }
 
 internal B32
@@ -1473,6 +1485,7 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
                                RDI_ParsedLineTable     *parent_line_info,
                                RDIM_Rng1U64             func_range,
                                U32                      nest_level,
+                               U32                     *next_span_priority,
                                String8List             *out,
                                RB_BreakpadLineSpanList *spans)
 {
@@ -1525,28 +1538,25 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
         str8_list_push(rng_temp.arena, &parts, s("\n"));
         str8_list_push(arena, out, str8_list_join(arena, &parts, 0));
 
-        // Overlay this inline site's own line table onto the FUNC's innermost line spans.
+        // collect this inline site's own line spans with monotonically increasing DFS priority
         if (child_info.count != 0) {
-          RB_BreakpadLineSpanList child_spans = {0};
+          U32 priority = (*next_span_priority)++;
           for EachIndex(k, clipped_count) {
-            rb_breakpad_line_spans_append_from_table(rng_temp.arena, &child_info, clipped[k].min, clipped[k].max, source_file_count, &child_spans);
-          }
-          if (child_spans.count != 0) {
-            rb_breakpad_line_spans_overlay(temp_arena, spans, child_spans.v, child_spans.count);
+            rb_breakpad_line_spans_append_from_table(temp_arena, &child_info, clipped[k].min, clipped[k].max, source_file_count, priority, spans);
           }
         }
 
         // Recurse into nested inlines in DFS order so parent INLINE precedes child INLINE.
         rb_breakpad_emit_inline_scopes(arena, temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
                                        inline_sites, inline_site_count, origin_id_from_str_idx, string_table_count,
-                                       source_file_count, child, &child_info, func_range, nest_level + 1, out, spans);
+                                       source_file_count, child, &child_info, func_range, nest_level + 1, next_span_priority, out, spans);
       }
       scratch_end(rng_temp);
     } else {
       // Lexical block: preserve nest_level and parent_line_info.
       rb_breakpad_emit_inline_scopes(arena, temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
                                      inline_sites, inline_site_count, origin_id_from_str_idx, string_table_count,
-                                     source_file_count, child, parent_line_info, func_range, nest_level, out, spans);
+                                     source_file_count, child, parent_line_info, func_range, nest_level, next_span_priority, out, spans);
     }
   }
 }
@@ -1821,7 +1831,7 @@ rb_emit_breakpad(Arena       *arena,
       }
 
       // convert stored (origin_id + 1) to 0-based origin_id
-      for EachIndex(std_idx, string_table_count) {
+      for EachIndex(str_idx, string_table_count) {
         if (origin_id_from_str_idx[str_idx] != 0) {
           origin_id_from_str_idx[str_idx] -= 1;
         }
@@ -1873,15 +1883,18 @@ rb_emit_breakpad(Arena       *arena,
           rdi_parsed_from_line_table(rdi, line_table, &line_info);
 
           if (have_inlines && root_scope->first_child_scope_idx != 0) {
-            Temp                    inline_temp = temp_begin(temp.arena);
-            RB_BreakpadLineSpanList spans       = {0};
-            rb_breakpad_line_spans_append_from_table(inline_temp.arena, &line_info, voff_range.min, voff_range.max, source_file_count, &spans);
+            Temp                    inline_temp        = temp_begin(temp.arena);
+            RB_BreakpadLineSpanList raw_spans          = {0};
+            RB_BreakpadLineSpanList resolved_spans     = {0};
+            U32                     next_span_priority = 1;
+            rb_breakpad_line_spans_append_from_table(inline_temp.arena, &line_info, voff_range.min, voff_range.max, source_file_count, 0, &raw_spans);
             rb_breakpad_emit_inline_scopes(arena, inline_temp.arena, rdi, scopes, scope_count,
                                            scope_voffs, scope_voff_count, inline_sites, inline_site_count,
                                            origin_id_from_str_idx, string_table_count, source_file_count,
-                                           root_scope, &line_info, voff_range, 0, out, &spans);
-            for EachIndex(s_idx, spans.count) {
-              RB_BreakpadLineSpan span = spans.v[s_idx];
+                                           root_scope, &line_info, voff_range, 0, &next_span_priority, out, &raw_spans);
+            rb_breakpad_line_spans_resolve(inline_temp.arena, &raw_spans, &resolved_spans);
+            for EachIndex(s_idx, resolved_spans.count) {
+              RB_BreakpadLineSpan span = resolved_spans.v[s_idx];
               str8_list_pushf(arena, out, "%I64x %I64x %u %u\n",
                               span.voff_min,
                               span.voff_opl - span.voff_min,
