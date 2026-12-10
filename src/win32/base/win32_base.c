@@ -1089,26 +1089,22 @@ file_write(File file, Rng1U64 rng, void *data)
   U64 src_off = 0;
   U64 dst_off = rng.min;
   U64 total_write_size = dim_1u64(rng);
-  for(;;)
+  while(src_off < total_write_size)
   {
     void *bytes_src = (U8 *)data + src_off;
     U64 bytes_left = total_write_size - src_off;
-    DWORD write_size = Min(MB(1), bytes_left);
+    DWORD write_size = (DWORD)Min(MB(32), bytes_left);
     DWORD bytes_written = 0;
     OVERLAPPED overlapped = {0};
     overlapped.Offset = (dst_off&0x00000000ffffffffull);
     overlapped.OffsetHigh = (dst_off&0xffffffff00000000ull) >> 32;
     BOOL success = WriteFile(win_handle, bytes_src, write_size, &bytes_written, &overlapped);
-    if(success == 0)
+    if(success == 0 || bytes_written == 0)
     {
       break;
     }
     src_off += bytes_written;
     dst_off += bytes_written;
-    if(bytes_left == 0)
-    {
-      break;
-    }
   }
   return src_off;
 }
