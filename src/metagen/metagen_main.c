@@ -499,7 +499,7 @@ entry_point(CmdLine *cmdline)
           }
         }
         String8 output_path = push_str8f(mg_arena, "%S/%S.md", build_dir_path, node->string);
-        FILE *file = fopen((char *)output_path.str, "w");
+        FILE *file = fopen((char *)output_path.str, "wb");
         for(String8Node *n = md_strs.first; n != 0; n = n->next)
         {
           fwrite(n->string.str, n->string.size, 1, file);
@@ -549,7 +549,7 @@ entry_point(CmdLine *cmdline)
             c_path = push_str8f(mg_arena, "%S/%S", layer_generated_folder, str8_skip_last_slash(layer->c_name_override));
           }
           {
-            FILE *h = fopen((char *)h_path.str, "w");
+            FILE *h = fopen((char *)h_path.str, "wb");
             fprintf(h, "// Copyright (c) Epic Games Tools\n");
             fprintf(h, "// Licensed under the MIT license (https://opensource.org/license/mit/)\n\n");
             if(layer->h_header.first == 0)
@@ -605,7 +605,7 @@ entry_point(CmdLine *cmdline)
             fclose(h);
           }
           {
-            FILE *c = fopen((char *)c_path.str, "w");
+            FILE *c = fopen((char *)c_path.str, "wb");
             fprintf(c, "// Copyright (c) Epic Games Tools\n");
             fprintf(c, "// Licensed under the MIT license (https://opensource.org/license/mit/)\n\n");
             if(layer->c_header.first == 0)
