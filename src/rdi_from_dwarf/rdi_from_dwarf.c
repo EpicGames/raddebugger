@@ -169,10 +169,9 @@ d2r_raw_line_row_lower_bound(D2R_RawLineRow *rows, U64 count, U64 voff)
   return lo;
 }
 
-internal void
+internal RDIM_LineTable *
 d2r_populate_inline_site_line_table(Arena                   *arena,
                                     RDIM_LineTableChunkList *dst_line_tables,
-                                    RDIM_LineTable          *dst_line_table,
                                     RDIM_Scope              *inline_scope,
                                     D2R_RawLineRow          *raw_rows,
                                     U64                      raw_rows_count,
@@ -180,13 +179,13 @@ d2r_populate_inline_site_line_table(Arena                   *arena,
                                     U64                      child_ranges_count)
 {
   Temp scratch = scratch_begin(&arena, 1);
+  RDIM_LineTable *dst_line_table = 0;
 
   typedef struct {
     U64           voff_min;
     U64           voff_max;
     RDIM_SrcFile *src_file;
     U32           line_num;
-    U16           col_num;
   } EmitRow;
   typedef struct EmitRowChunk EmitRowChunk;
   struct EmitRowChunk {
@@ -215,13 +214,11 @@ d2r_populate_inline_site_line_table(Arena                   *arena,
 
       RDIM_SrcFile *src_file = r->src_file;
       U32           line_num = r->line_num;
-      U16           col_num  = r->col_num;
       if (child_ranges_count != 0) {
         D2R_InlineCallSiteRange *child_call = d2r_inline_call_site_find(child_ranges, child_ranges_count, r->voff_min);
         if (child_call != 0 && child_call->call_file != 0) {
           src_file = child_call->call_file;
           line_num = child_call->call_line;
-          col_num  = 0;
         }
       }
       if (src_file == 0) { continue; }
@@ -241,11 +238,15 @@ d2r_populate_inline_site_line_table(Arena                   *arena,
         c->v   = push_array_no_zero(scratch.arena, EmitRow, c->cap);
         SLLQueuePush(first_chunk, last_chunk, c);
       }
-      last_chunk->v[last_chunk->count++] = (EmitRow){seg_min, seg_max, src_file, line_num, col_num};
+      last_chunk->v[last_chunk->count++] = (EmitRow){seg_min, seg_max, src_file, line_num};
       total_rows += 1;
     }
 
     if (total_rows == 0) { continue; }
+
+    if (dst_line_table == 0) {
+      dst_line_table = rdim_line_table_chunk_list_push(arena, dst_line_tables, 256);
+    }
 
     // Flatten into a linear array so we can emit runs grouped by contiguous file/voff.
     EmitRow *rows = push_array_no_zero(scratch.arena, EmitRow, total_rows);
@@ -267,19 +268,18 @@ d2r_populate_inline_site_line_table(Arena                   *arena,
       U64  seq_count = run_opl - run_first;
       U64 *seq_voffs = push_array_no_zero(arena, U64, seq_count + 1);
       U32 *seq_lines = push_array_no_zero(arena, U32, seq_count);
-      U16 *seq_cols  = push_array(arena, U16, 2 * seq_count);
       for EachIndex(k, seq_count) {
         seq_voffs[k] = rows[run_first + k].voff_min;
         seq_lines[k] = rows[run_first + k].line_num;
-        seq_cols[k]  = rows[run_first + k].col_num;
       }
       seq_voffs[seq_count] = rows[run_opl - 1].voff_max;
-      rdim_line_table_push_sequence(arena, dst_line_tables, dst_line_table, run_file, seq_voffs, seq_lines, seq_cols, seq_count);
+      rdim_line_table_push_sequence(arena, dst_line_tables, dst_line_table, run_file, seq_voffs, seq_lines, 0, seq_count);
       run_first = run_opl;
     }
   }
 
   scratch_end(scratch);
+  return dst_line_table;
 }
 
 internal void
@@ -3336,6 +3336,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
     D2R_NameNode *first_name_node;
     D2R_NameNode *last_name_node;
     U64 name_node_count;
+    D2R_InlineNameRefList inline_name_refs;
   };
   D2R_ScopeContainerMap *scope_container_map = 0;
   D2R_SubUnitWorkArtifacts *sub_unit_work_artifacts = 0;
@@ -3439,11 +3440,12 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
           B32 is_inline_subroutine = (tag.kind == DW_TagKind_InlinedSubroutine && top_parent != 0);
           B32 is_top_level_inline  = (fold_inlined_lines && is_inline_subroutine && !top_parent->in_inlined_subroutine);
           B32 need_inline_ranges   = (is_top_level_inline || (make_inline_sites && is_inline_subroutine && top_parent->scope != 0));
+          B32 make_lexical_scopes = make_scopes && (!prune_dead_output || make_locals || make_types);
           RDIM_Rng1U64List ranges = {0};
           if(!prune_dead_output ||
              (tag.kind == DW_TagKind_SubProgram && !is_decl) ||
              need_inline_ranges ||
-             (make_scopes && tag.kind == DW_TagKind_LexicalBlock && top_parent != 0 && top_parent->scope != 0))
+             (make_lexical_scopes && tag.kind == DW_TagKind_LexicalBlock && top_parent != 0 && top_parent->scope != 0))
           {
             Temp range_temp = temp_begin(temp.arena);
 
@@ -4489,8 +4491,8 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             //- rjf: lexical blocks (scopes)
             case DW_TagKind_LexicalBlock:
             {
-              if(make_scopes && (!prune_dead_output ||
-                                (ranges.count != 0 && top_parent != 0 && top_parent->scope != 0)))
+              if(make_lexical_scopes && (!prune_dead_output ||
+                                         (ranges.count != 0 && top_parent != 0 && top_parent->scope != 0)))
               {
                 U64 scope_chunk_count = Min(chunk_count, Max(16, dst_artifacts->scopes.total_count));
                 RDIM_Scope *scope = rdim_scope_chunk_list_push(arena, &dst_artifacts->scopes, scope_chunk_count);
@@ -4554,7 +4556,20 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
               d2r_name_refs_from_tag(unit_parse_ctx, unit_info_tag_range, &tag, name_ref_offs);
 
               D2R_NameMapSlot *target = d2r_name_map_search_slot(name_map, start_off);
-              if (tag.kind == DW_TagKind_Namespace || new_symbol != 0 || new_inline_site != 0 || target != 0) {
+              if (new_inline_site != 0 && target == 0) {
+                U64 ref_off = name_ref_offs[0] != 0 ? name_ref_offs[0] : (name_ref_offs[1] != 0 ? name_ref_offs[1] : name_ref_offs[2]);
+                if (ref_off != 0 && new_inline_site->name.size != 0) {
+                  D2R_InlineNameRefChunk *chunk = dst_artifacts->inline_name_refs.last;
+                  if (chunk == 0 || chunk->count >= chunk->cap) {
+                    chunk = push_array(scratch.arena, D2R_InlineNameRefChunk, 1);
+                    chunk->cap = 1024;
+                    chunk->v   = push_array_no_zero(scratch.arena, D2R_InlineNameRef, chunk->cap);
+                    SLLQueuePush(dst_artifacts->inline_name_refs.first, dst_artifacts->inline_name_refs.last, chunk);
+                  }
+                  chunk->v[chunk->count++] = (D2R_InlineNameRef){ .inline_site = new_inline_site, .ref_off = ref_off };
+                  dst_artifacts->inline_name_refs.total_count += 1;
+                }
+              } else if (tag.kind == DW_TagKind_Namespace || new_symbol != 0 || target != 0) {
                 D2R_NameNode   *parent_context = 0;
                 D2R_ParentNode *pending        = 0;
                 for EachNode(parent, D2R_ParentNode, top_parent) {
@@ -4583,12 +4598,26 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                 D2R_NameNode *n = push_array(scratch.arena, D2R_NameNode, 1);
                 SLLQueuePush(dst_artifacts->first_name_node, dst_artifacts->last_name_node, n);
                 dst_artifacts->name_node_count += 1;
-                n->info_off    = start_off;
-                n->parent      = parent_context;
-                n->name        = name;
-                n->symbol      = new_symbol;
-                n->inline_site = new_inline_site;
+                n->info_off = start_off;
+                n->parent   = parent_context;
+                n->name     = name;
+                n->symbol   = new_symbol;
                 MemoryCopy(n->ref_offs, name_ref_offs, sizeof(n->ref_offs));
+
+                if (new_inline_site != 0) {
+                  U64 ref_off = name_ref_offs[0] != 0 ? name_ref_offs[0] : (name_ref_offs[1] != 0 ? name_ref_offs[1] : name_ref_offs[2]);
+                  if (ref_off != 0 && new_inline_site->name.size != 0) {
+                    D2R_InlineNameRefChunk *chunk = dst_artifacts->inline_name_refs.last;
+                    if (chunk == 0 || chunk->count >= chunk->cap) {
+                      chunk = push_array(scratch.arena, D2R_InlineNameRefChunk, 1);
+                      chunk->cap = 1024;
+                      chunk->v   = push_array_no_zero(scratch.arena, D2R_InlineNameRef, chunk->cap);
+                      SLLQueuePush(dst_artifacts->inline_name_refs.first, dst_artifacts->inline_name_refs.last, chunk);
+                    }
+                    chunk->v[chunk->count++] = (D2R_InlineNameRef){ .inline_site = new_inline_site, .ref_off = ref_off };
+                    dst_artifacts->inline_name_refs.total_count += 1;
+                  }
+                }
 
                 // emit actual namespaces; other ancestors remain name-only records
                 if (tag.kind == DW_TagKind_Namespace) {
@@ -5240,9 +5269,8 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                 }
               }
 
-              RDIM_LineTable *site_line_table = rdim_line_table_chunk_list_push(arena, dst_line_tables, 256);
-              d2r_populate_inline_site_line_table(arena, dst_line_tables, site_line_table, scope, raw_rows, raw_rows_total, child_ranges, child_ranges_count);
-              if(site_line_table->line_count != 0)
+              RDIM_LineTable *site_line_table = d2r_populate_inline_site_line_table(arena, dst_line_tables, scope, raw_rows, raw_rows_total, child_ranges, child_ranges_count);
+              if(site_line_table != 0)
               {
                 scope->inline_site->line_table = site_line_table;
               }
@@ -5365,25 +5393,61 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
     }
     lane_sync();
 
-    // qualify symbols and inline sites with namespace and name-only class containers
-    for EachInRange(work_idx, range) {
-      for EachNode(n, D2R_NameNode, sub_unit_work_artifacts[work_idx].first_name_node) {
-        if (n->inline_site != 0 && n->inline_site->name.size != 0) {
-          // Only follow abstract_origin/specification for inline sites; falling back
-          // to lexical parent would wrongly qualify a top-level C function with the
-          // enclosing caller function name.
-          D2R_NameNode *origin = 0;
-          for EachElement(ref_idx, n->ref_offs) {
-            U64 off = n->ref_offs[ref_idx];
-            if (off != 0) {
-              origin = d2r_name_map_search_node(name_map, off);
-              if (origin != 0) { break; }
+    // precompute fully-qualified name once per unique referenced origin node in name_map
+    // so millions of inline sites sharing an origin reuse one string allocation
+    Rng1U64 name_slot_range = lane_range(name_map->cap);
+    for EachInRange(slot_idx, name_slot_range) {
+      D2R_NameNode *origin = name_map->slots[slot_idx].val;
+      if (origin == 0 || origin->name.size == 0) { continue; }
+      Temp temp = scratch_begin(&arena, 1);
+      String8List parts = {0};
+      str8_list_push(temp.arena, &parts, origin->name);
+      HashMap visited = {0};
+      for (D2R_NameNode *parent = d2r_name_parent(name_map, origin); parent != 0; parent = d2r_name_parent(name_map, parent)) {
+        if (hash_map_search_u64_u64(&visited, parent->info_off)) {
+          break;
+        }
+        hash_map_push_u64_u64(temp.arena, &visited, parent->info_off, 1);
+        if (parent->ns != 0) {
+          if (parent->ns->name.size != 0) {
+            str8_list_push_front(temp.arena, &parts, parent->ns->name);
+          }
+          for (RDIM_Namespace *pns = parent->ns->parent_namespace; pns != 0; pns = pns->parent_namespace) {
+            if (pns->name.size != 0) {
+              str8_list_push_front(temp.arena, &parts, pns->name);
             }
           }
-          if (origin != 0) {
+          break;
+        }
+        if (parent->name.size != 0) {
+          str8_list_push_front(temp.arena, &parts, parent->name);
+        }
+      }
+      if (parts.node_count > 1) {
+        StringJoin join = {.sep = str8_lit("::")};
+        origin->qualified_prefix = str8_list_join(arena, &parts, &join);
+      } else {
+        origin->qualified_prefix = origin->name;
+      }
+      origin->qualified_prefix_computed = 1;
+      scratch_end(temp);
+    }
+    lane_sync();
+
+    // qualify inline sites using the cached qualified origin name
+    for EachInRange(work_idx, range) {
+      for EachNode(chunk, D2R_InlineNameRefChunk, sub_unit_work_artifacts[work_idx].inline_name_refs.first) {
+        for EachIndex(k, chunk->count) {
+          D2R_InlineNameRef ref = chunk->v[k];
+          D2R_NameNode *origin = d2r_name_map_search_node(name_map, ref.ref_off);
+          if (origin == 0) { continue; }
+          if (origin->qualified_prefix_computed && str8_match(ref.inline_site->name, origin->name, 0)) {
+            ref.inline_site->name = origin->qualified_prefix;
+          } else {
+            // fallback when inline site carries a different name (e.g. linkage name) than origin->name
             Temp temp = scratch_begin(&arena, 1);
             String8List parts = {0};
-            str8_list_push(temp.arena, &parts, n->inline_site->name);
+            str8_list_push(temp.arena, &parts, ref.inline_site->name);
             HashMap visited = {0};
             for (D2R_NameNode *parent = d2r_name_parent(name_map, origin); parent != 0; parent = d2r_name_parent(name_map, parent)) {
               if (hash_map_search_u64_u64(&visited, parent->info_off)) {
@@ -5407,12 +5471,17 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             }
             if (parts.node_count > 1) {
               StringJoin join = {.sep = str8_lit("::")};
-              n->inline_site->name = str8_list_join(arena, &parts, &join);
+              ref.inline_site->name = str8_list_join(arena, &parts, &join);
             }
             scratch_end(temp);
           }
         }
+      }
+    }
 
+    // qualify symbols with namespace and name-only class containers
+    for EachInRange(work_idx, range) {
+      for EachNode(n, D2R_NameNode, sub_unit_work_artifacts[work_idx].first_name_node) {
         RDIM_Symbol *symbol = n->symbol;
         if (symbol == 0 || symbol->name.size == 0) {
           continue;
