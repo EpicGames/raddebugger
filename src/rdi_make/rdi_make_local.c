@@ -390,7 +390,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
     //
     VMapRecord *scope_vmap_records = 0;
     U64 scope_vmap_records_count = 0;
-    ProfScope("gather unsorted scope vmap records")
+    if(!params->skip_scope_vmap) ProfScope("gather unsorted scope vmap records")
     {
       Temp scratch2 = scratch_begin(&scratch.arena, 1);
       
@@ -686,6 +686,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       {
         VMapRecord *records = vmap_tasks[vmap_task_idx].records;
         U64 records_count = vmap_tasks[vmap_task_idx].records_count;
+        if(records_count == 0) { continue; }
         
         ////////////////////////
         //- rjf: sort
@@ -967,6 +968,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
   BakedLineTables *baked_line_tables = 0;
   ProfScope("gather all unsorted, joined, line table info; & sort")
   {
+    Temp line_tables_scratch = scratch_begin(&scratch.arena, 1);
     //- rjf: set up outputs
     ProfScope("set up outputs")
     {
@@ -974,7 +976,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       if(lane_idx() == 0)
       {
         line_tables_count = params->line_tables.total_count;
-        src_line_tables = push_array(scratch.arena, RDIM_LineTable *, line_tables_count);
+        src_line_tables = push_array(line_tables_scratch.arena, RDIM_LineTable *, line_tables_count);
         U64 nonempty_line_tables_count = 0;
         ProfScope("flatten chunk list")
         {
@@ -1061,7 +1063,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
         line_table_range.max = Min(line_tables_count, line_table_range.max);
         for EachInRange(line_table_idx, line_table_range)
         {
-          Temp line_temp = scratch_begin(&scratch.arena, 1);
+          Temp line_temp = scratch_begin(&line_tables_scratch.arena, 1);
 
           RDIM_LineTable *src = src_line_tables[line_table_idx];
           RDIM_UnsortedJoinedLineTable unsorted = {0};
@@ -1136,6 +1138,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       }
       lane_sync();
     }
+    scratch_end(line_tables_scratch);
   }
   lane_sync();
   
@@ -1181,15 +1184,15 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       // rjf: push small top-level strings
       if(lane_idx() == 0) ProfScope("push small top-level strings")
       {
-        rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 1, params->top_level_info.exe_name);
-        rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 1, params->top_level_info.producer_name);
+        rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 1, params->top_level_info.exe_name);
+        rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 1, params->top_level_info.producer_name);
         for(RDIM_BinarySectionNode *n = params->binary_sections.first; n != 0; n = n->next)
         {
-          rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 1, n->v.name);
+          rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 1, n->v.name);
         }
         for(RDIM_BakePathNode *n = path_tree->first; n != 0; n = n->next_order)
         {
-          rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 1, n->name);
+          rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 1, n->name);
         }
       }
       
@@ -1202,7 +1205,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
           for EachInRange(n_idx, range)
           {
             RDIM_String8 normalized_path = rdim_normalized_from_path(scratch.arena, n->v[n_idx].path);
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 1, normalized_path);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 1, normalized_path);
           }
         }
       }
@@ -1215,12 +1218,12 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
           Rng1U64 range = lane_range(n->count);
           for EachInRange(n_idx, range)
           {
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].unit_name);
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].compiler_name);
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].source_file);
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].object_file);
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].archive_file);
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].build_path);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].unit_name);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].compiler_name);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].source_file);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].object_file);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].archive_file);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].build_path);
           }
         }
       }
@@ -1233,7 +1236,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
           Rng1U64 range = lane_range(n->count);
           for EachInRange(n_idx, range)
           {
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].name);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].name);
           }
         }
       }
@@ -1246,7 +1249,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
           Rng1U64 range = lane_range(n->count);
           for EachInRange(n_idx, range)
           {
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].name);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].name);
           }
         }
       }
@@ -1261,11 +1264,11 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
           {
             for EachNode(mem, RDIM_UDTMember, n->v[idx].first_member)
             {
-              rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, mem->name);
+              rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, mem->name);
             }
             for EachNode(enum_val, RDIM_UDTEnumVal, n->v[idx].first_enum_val)
             {
-              rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, enum_val->name);
+              rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, enum_val->name);
             }
           }
         }
@@ -1288,8 +1291,8 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
             Rng1U64 range = lane_range(n->count);
             for EachInRange(n_idx, range)
             {
-              rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].name);
-              rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].link_name);
+              rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].name);
+              rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].link_name);
             }
           }
         }
@@ -1303,7 +1306,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
           Rng1U64 range = lane_range(n->count);
           for EachInRange(n_idx, range)
           {
-            rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, n->v[n_idx].name);
+            rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, n->v[n_idx].name);
           }
         }
       }
@@ -1320,7 +1323,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
             {
               for EachIndex(local_n_idx, local_n->count)
               {
-                rdim_bake_string_map_loose_insert(scratch.arena, top, lane_map, 4, local_n->v[local_n_idx].name);
+                rdim_bake_string_map_loose_insert(scratch2.arena, top, lane_map, 4, local_n->v[local_n_idx].name);
               }
             }
           }
@@ -2827,17 +2830,18 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
     RDI_U64 *scope_voff_chunk_lane_offs; // [lane_count * scope_chunk_count]
     U64 total_local_count;
   };
+  Temp scope_layout_scratch = scratch_begin(&scratch.arena, 1);
   ScopeLayout *scope_layout = 0;
   ProfScope("compute layout for scope sub-lists (locals / voffs)")
   {
     // rjf: set up
     if(lane_idx() == 0)
     {
-      scope_layout = push_array(scratch.arena, ScopeLayout, 1);
-      scope_layout->scope_local_chunk_lane_counts = push_array(scratch.arena, RDI_U64, lane_count() * all_scopes->chunk_count);
-      scope_layout->scope_local_chunk_lane_offs = push_array(scratch.arena, RDI_U64, lane_count() * all_scopes->chunk_count);
-      scope_layout->scope_voff_chunk_lane_counts = push_array(scratch.arena, RDI_U64, lane_count() * all_scopes->chunk_count);
-      scope_layout->scope_voff_chunk_lane_offs = push_array(scratch.arena, RDI_U64, lane_count() * all_scopes->chunk_count);
+      scope_layout = push_array(scope_layout_scratch.arena, ScopeLayout, 1);
+      scope_layout->scope_local_chunk_lane_counts = push_array(scope_layout_scratch.arena, RDI_U64, lane_count() * all_scopes->chunk_count);
+      scope_layout->scope_local_chunk_lane_offs = push_array(scope_layout_scratch.arena, RDI_U64, lane_count() * all_scopes->chunk_count);
+      scope_layout->scope_voff_chunk_lane_counts = push_array(scope_layout_scratch.arena, RDI_U64, lane_count() * all_scopes->chunk_count);
+      scope_layout->scope_voff_chunk_lane_offs = push_array(scope_layout_scratch.arena, RDI_U64, lane_count() * all_scopes->chunk_count);
     }
     lane_sync_u64(&scope_layout, 0);
     
@@ -2988,6 +2992,7 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
     }
   }
   lane_sync();
+  scratch_end(scope_layout_scratch);
   
   //////////////////////////////////////////////////////////////
   //- rjf: @rdim_bake_stage form local chunk list for all arranged locals
