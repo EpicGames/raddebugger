@@ -1793,12 +1793,15 @@ rb_emit_breakpad(Arena       *arena,
   typedef struct {
     String8List  dump;
     String8List *lane_file_dumps;
-    String8List  inline_origin_dumps;
+    String8List *lane_origin_dumps;
+    U64         *lane_origin_counts;
+    String8List  public_dumps;
     String8List *func_chunk_dumps;
     U64          func_chunk_count;
     U64          func_chunk_cursor;
     U64          inline_site_count;
     U64          string_table_count;
+    U8          *str_used;
     U32         *origin_id_from_str_idx;
   } P2B_Shared;
   enum { RB_BREAKPAD_PROC_CHUNK_SIZE = 256 };
@@ -1815,11 +1818,14 @@ rb_emit_breakpad(Arena       *arena,
     U64 func_chunk_count = (proc_count + RB_BREAKPAD_PROC_CHUNK_SIZE - 1) / RB_BREAKPAD_PROC_CHUNK_SIZE;
     p2b_shared                     = push_array(arena, P2B_Shared, 1);
     p2b_shared->lane_file_dumps    = push_array(arena, String8List, lane_count());
+    p2b_shared->lane_origin_dumps  = push_array(arena, String8List, lane_count());
+    p2b_shared->lane_origin_counts = push_array(scratch.arena, U64, lane_count() + 1);
     p2b_shared->func_chunk_count   = func_chunk_count;
     p2b_shared->func_chunk_dumps   = push_array(arena, String8List, Max(1, func_chunk_count));
     p2b_shared->inline_site_count  = inline_site_count;
     p2b_shared->string_table_count = Max(1, string_table_count);
     if (emit_inlines && inline_site_count > 1) {
+      p2b_shared->str_used               = push_array(scratch.arena, U8,  p2b_shared->string_table_count);
       p2b_shared->origin_id_from_str_idx = push_array(scratch.arena, U32, p2b_shared->string_table_count);
     }
   }
@@ -1974,74 +1980,104 @@ rb_emit_breakpad(Arena       *arena,
       }
     }
 
-    if (have_inlines && lane_idx() == 0) ProfScope("dump INLINE_ORIGIN records") {
+    if (have_inlines) ProfScope("dump INLINE_ORIGIN records") {
       U64  string_offs_count = 0;
       U32 *string_offs       = rdi_table_from_name(rdi, StringTable, &string_offs_count);
       U64  string_data_size  = 0;
       U8  *string_data       = rdi_table_from_name(rdi, StringData, &string_data_size);
+      U8  *str_used          = p2b_shared->str_used;
 
-      // origin_id_from_str_idx temporarily stores (origin_id + 1); 0 means unseen
-      U32 next_origin          = 0;
-      U32 omitted_origin_plus1 = 0;
-      RB_BreakpadWriter writer = {
-        .arena = arena,
-        .out   = &p2b_shared->inline_origin_dumps,
-      };
-      String8 omitted_name = s("<name omitted>");
-
-      for (U64 site_idx = 1; site_idx < inline_site_count; site_idx += 1) {
-        U32 name_idx = inline_sites[site_idx].name_string_idx;
+      // Pass 1: mark every StringTable index referenced by an inline site (parallel).
+      Rng1U64 site_range = lane_range(inline_site_count - 1);
+      for EachInRange(idx, site_range) {
+        U32 name_idx = inline_sites[idx + 1].name_string_idx;
         if (name_idx >= string_table_count) {
           name_idx = 0;
         }
-        if (origin_id_from_str_idx[name_idx] != 0) {
+        if (str_used[name_idx] == 0) {
+          str_used[name_idx] = 1;
+        }
+      }
+      lane_sync();
+
+      // Pass 2: normalize empty strings to index 0 and count unique non-empty names per lane.
+      Rng1U64 str_range = lane_range(string_table_count);
+      U64 local_count = 0;
+      for EachInRange(str_idx, str_range) {
+        if (str_used[str_idx] == 0) { continue; }
+        if (str_idx == 0) {
           continue;
         }
-
-        String8 site_name = {0};
-        if (name_idx < string_offs_count && string_offs_count > 1) {
-          U32 off_raw = string_offs[name_idx];
-          U32 opl_raw = name_idx + 1 < string_offs_count ? string_offs[name_idx + 1] : (U32)string_data_size;
+        U64 len = 0;
+        if (str_idx < string_offs_count && string_offs_count > 1) {
+          U32 off_raw = string_offs[str_idx];
+          U32 opl_raw = str_idx + 1 < string_offs_count ? string_offs[str_idx + 1] : (U32)string_data_size;
           U32 opl     = Min(opl_raw, (U32)string_data_size);
           U32 off     = Min(off_raw, opl);
-          site_name   = str8(string_data + off, opl - off);
+          len         = opl - off;
         }
-
-        U32 origin_id = 0;
-        if (site_name.size == 0) {
-          if (omitted_origin_plus1 != 0) {
-            origin_id_from_str_idx[name_idx] = omitted_origin_plus1;
-            continue;
-          }
-          site_name                        = omitted_name;
-          origin_id                        = next_origin++;
-          omitted_origin_plus1             = origin_id + 1;
-          origin_id_from_str_idx[name_idx] = omitted_origin_plus1;
-          if (name_idx != 0 && origin_id_from_str_idx[0] == 0) {
-            origin_id_from_str_idx[0] = omitted_origin_plus1;
+        if (len == 0) {
+          str_used[str_idx] = 2; // empty string -> shares omitted origin at index 0
+          if (str_used[0] == 0) {
+            str_used[0] = 1;
           }
         } else {
-          origin_id                        = next_origin++;
-          origin_id_from_str_idx[name_idx] = origin_id + 1;
+          local_count += 1;
         }
+      }
+      p2b_shared->lane_origin_counts[lane_idx()] = local_count;
+      lane_sync();
 
+      // prefix-sum origin base IDs per lane on lane 0 (reserving ID 0 if omitted name is used)
+      if (lane_idx() == 0) {
+        U64 cursor = (str_used[0] != 0) ? 1 : 0;
+        for EachIndex(ln_idx, lane_count()) {
+          U64 cnt = p2b_shared->lane_origin_counts[ln_idx];
+          p2b_shared->lane_origin_counts[ln_idx] = cursor;
+          cursor += cnt;
+        }
+        p2b_shared->lane_origin_counts[lane_count()] = cursor;
+      }
+      lane_sync();
+
+      // Pass 3: assign origin_ids and emit INLINE_ORIGIN lines into per-lane buffers in parallel.
+      RB_BreakpadWriter writer = {
+        .arena = arena,
+        .out   = &p2b_shared->lane_origin_dumps[lane_idx()],
+      };
+      if (lane_idx() == 0 && str_used[0] != 0) {
+        origin_id_from_str_idx[0] = 0;
+        rb_bp_write_inline_origin_line(&writer, 0, s("<name omitted>"));
+      }
+      U32 next_origin = (U32)p2b_shared->lane_origin_counts[lane_idx()];
+      for EachInRange(str_idx, str_range) {
+        U8 flag = str_used[str_idx];
+        if (flag == 0 || str_idx == 0) { continue; }
+        if (flag == 2) {
+          origin_id_from_str_idx[str_idx] = 0;
+          continue;
+        }
+        U32 off_raw = string_offs[str_idx];
+        U32 opl_raw = str_idx + 1 < string_offs_count ? string_offs[str_idx + 1] : (U32)string_data_size;
+        U32 opl     = Min(opl_raw, (U32)string_data_size);
+        U32 off     = Min(off_raw, opl);
+        String8 site_name = str8(string_data + off, opl - off);
+        U32 origin_id = next_origin++;
+        origin_id_from_str_idx[str_idx] = origin_id;
         rb_bp_write_inline_origin_line(&writer, origin_id, site_name);
       }
-
       rb_bp_writer_commit(&writer);
-
-      // convert stored (origin_id + 1) to 0-based origin_id
-      for EachIndex(str_idx, string_table_count) {
-        if (origin_id_from_str_idx[str_idx] != 0) {
-          origin_id_from_str_idx[str_idx] -= 1;
-        }
-      }
-    }
-    if (have_inlines) {
       lane_sync();
     }
 
-    ProfScope("dump FUNC records") {
+    ProfScope("dump FUNC + PUBLIC records") {
+      // overlap PUBLIC record generation with parallel FUNC dumping when multiple lanes are active
+      if (lane_count() > 1 && lane_idx() == 0) {
+        ProfScope("dump PUBLIC records") {
+          p2b_shared->public_dumps = rb_breakpad_public_records(arena, rdi, exe, dbg, emit_multiple_marker);
+        }
+      }
+
       U64 chunk_count = p2b_shared->func_chunk_count;
       RB_BreakpadWriter writer = {
         .arena = arena,
@@ -2143,6 +2179,12 @@ rb_emit_breakpad(Arena       *arena,
         }
         rb_bp_writer_commit(&writer);
       }
+
+      if (lane_count() == 1 && lane_idx() == 0) {
+        ProfScope("dump PUBLIC records") {
+          p2b_shared->public_dumps = rb_breakpad_public_records(arena, rdi, exe, dbg, emit_multiple_marker);
+        }
+      }
     }
     lane_sync();
 
@@ -2151,15 +2193,14 @@ rb_emit_breakpad(Arena       *arena,
         str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->lane_file_dumps[ln_idx]);
       }
       if (have_inlines) {
-        str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->inline_origin_dumps);
+        for EachIndex(ln_idx, lane_count()) {
+          str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->lane_origin_dumps[ln_idx]);
+        }
       }
       for EachIndex(chunk_idx, p2b_shared->func_chunk_count) {
         str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->func_chunk_dumps[chunk_idx]);
       }
-      ProfScope("dump PUBLIC records") {
-        String8List publics = rb_breakpad_public_records(arena, rdi, exe, dbg, emit_multiple_marker);
-        str8_list_concat_in_place(&p2b_shared->dump, &publics);
-      }
+      str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->public_dumps);
     }
     lane_sync();
 
@@ -2894,21 +2935,63 @@ rb_thread_entry_point(void *p)
     RDI_Parsed *flat_rdi = 0;
     if (output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_VOff2Line) {
       ProfScope("flatten to RDI data") {
+        typedef struct {
+          U8         *dst;
+          U64         total_size;
+          U64         blob_count;
+          String8    *blobs;
+          U64        *blob_offs;
+        } RB_FlattenShared;
+        RB_FlattenShared *flatten_shared = 0;
+        Temp flatten_temp = temp_begin(scratch.arena);
         if (lane_idx() == 0) {
           flat_rdi_arena = arena_alloc();
-          Temp temp = temp_begin(scratch.arena);
-          String8List     rdi_blobs  = rdim_file_blobs_from_section_bundle(temp.arena, serialized_section_bundle);
-          String8         rdi_data   = str8_list_join(flat_rdi_arena, &rdi_blobs, 0);
+          String8List rdi_blobs = rdim_file_blobs_from_section_bundle(flatten_temp.arena, serialized_section_bundle);
+          flatten_shared             = push_array(flatten_temp.arena, RB_FlattenShared, 1);
+          flatten_shared->total_size = rdi_blobs.total_size;
+          flatten_shared->dst        = push_array_no_zero(flat_rdi_arena, U8, rdi_blobs.total_size);
+          flatten_shared->blob_count = rdi_blobs.node_count;
+          flatten_shared->blobs      = push_array_no_zero(flatten_temp.arena, String8, rdi_blobs.node_count);
+          flatten_shared->blob_offs  = push_array_no_zero(flatten_temp.arena, U64, rdi_blobs.node_count);
+          U64 off = 0;
+          U64 idx = 0;
+          for EachNode(n, String8Node, rdi_blobs.first) {
+            flatten_shared->blobs[idx]     = n->string;
+            flatten_shared->blob_offs[idx] = off;
+            off += n->string.size;
+            idx += 1;
+          }
+        }
+        lane_sync_u64(&flatten_shared, 0);
+
+        // parallel slice copy across all lanes so large RDI sections and initial page faults scale wide
+        Rng1U64 copy_range = lane_range(flatten_shared->total_size);
+        if (copy_range.min < copy_range.max) {
+          for EachIndex(b_idx, flatten_shared->blob_count) {
+            U64 blob_min = flatten_shared->blob_offs[b_idx];
+            U64 blob_max = blob_min + flatten_shared->blobs[b_idx].size;
+            if (blob_max <= copy_range.min) { continue; }
+            if (blob_min >= copy_range.max) { break; }
+            U64 seg_min = Max(blob_min, copy_range.min);
+            U64 seg_max = Min(blob_max, copy_range.max);
+            MemoryCopy(flatten_shared->dst + seg_min,
+                       flatten_shared->blobs[b_idx].str + (seg_min - blob_min),
+                       seg_max - seg_min);
+          }
+        }
+        lane_sync();
+
+        if (lane_idx() == 0) {
           flat_rdi                   = push_array(flat_rdi_arena, RDI_Parsed, 1);
-          RDI_ParseStatus rdi_status = rdi_parse(rdi_data.str, rdi_data.size, flat_rdi);
+          RDI_ParseStatus rdi_status = rdi_parse(flatten_shared->dst, flatten_shared->total_size, flat_rdi);
           if (rdi_status != RDI_ParseStatus_Good) {
             rdi_inputs_valid = 0;
             log_user_errorf("RDI parse failure after serialization (%S)\n", rb_string_from_rdi_parse_status(rdi_status));
           }
-          temp_end(temp);
         }
         lane_sync_u64(&flat_rdi, 0);
         lane_sync_u64(&rdi_inputs_valid, 0);
+        temp_end(flatten_temp);
       }
 
       ProfScope("release baked sections") {
