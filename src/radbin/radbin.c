@@ -2909,6 +2909,7 @@ rb_thread_entry_point(void *p)
         for EachNode(n, RDIM_BakeParamsNode, first_rdi_bake_params) {
           rdim_bake_params_concat_in_place(bake_params, &n->v);
         }
+        bake_params->skip_scope_vmap = (output_kind == RB_OutputKind_Breakpad);
       }
       lane_sync_u64(&bake_params, 0);
 
