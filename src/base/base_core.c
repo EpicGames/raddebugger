@@ -110,6 +110,23 @@ neg_inf32(void){
   return(x.f);
 }
 
+internal U32
+bsr64(U64 x)
+{
+#if COMPILER_MSVC && ARCH_X64
+  // this must do conditional on BSR, not on x
+  unsigned long idx;
+  return _BitScanReverse64(&idx, x) ? idx : 0;
+#elif COMPILER_MSVC && ARCH_ARM64
+  return (size_t)(63 ^ _CountLeadingZeros64(x));
+#elif COMPILER_GCC || COMPILER_CLANG
+  return (size_t)(63 ^ ((x) ? __builtin_clzll(x) : 63));
+#else
+# error "unsupported compiler"
+#endif
+}
+
+
 #if COMPILER_MSVC || (COMPILER_CLANG && OS_WINDOWS)
 
 internal U64

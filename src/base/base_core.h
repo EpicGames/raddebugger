@@ -1042,6 +1042,7 @@ internal S64 extend_sign64(U64 x, U64 size);
 
 internal F32 inf32(void);
 internal F32 neg_inf32(void);
+internal U32 bsr64(U64 x);
 
 #if COMPILER_MSVC
 # define bswap_u16(x) _byteswap_ushort(x)

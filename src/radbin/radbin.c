@@ -1512,17 +1512,15 @@ rb_bp_write_str8(U8 *dst, String8 s)
 internal inline U8 *
 rb_bp_write_u64_hex(U8 *dst, U64 x)
 {
+    // this must be implemented with xor so msvc can do decent codegen
+    U32 zcount = (bsr64(x) ^ 63) / 4;
 
-  /*
 #if ARCH_X64
-    __m128i bytes = _mm_cvtsi64_si128(bswap_u64(x));
+    __m128i bytes = _mm_cvtsi64_si128(bswap_u64(x << (zcount * 4)));
 
     // 4-bit nibbles
     __m128i nibbles = _mm_unpacklo_epi8(_mm_srli_epi64(bytes, 4), bytes);
     nibbles = _mm_and_si128(nibbles, _mm_set1_epi8(0xf));
-
-    // which nibbles are 0 
-    __m128i zmask = _mm_cmpeq_epi8(nibbles, _mm_setzero_si128());
 
     // if nibble > 9
     __m128i mask = _mm_cmpgt_epi8(nibbles, _mm_set1_epi8(9));
@@ -1531,45 +1529,28 @@ rb_bp_write_u64_hex(U8 *dst, U64 x)
     __m128i result = _mm_add_epi8(nibbles, _mm_set1_epi8('0'));
 
     // update for a..f
-    result = _mm_add_epi8(result, _mm_and_si128(mask, _mm_set1_epi8('a' - '0' - 10)));
+    const char offset = 'a' - '0' - 10;
+    result = _mm_add_epi8(result, _mm_and_si128(mask, _mm_set1_epi8(offset)));
 
-    // one bit per nibble
-    U16 zbitmask = _mm_movemask_epi8(zmask) + 1;
+    _mm_storeu_si128((__m128i*)dst, result);
 
-    // how many zeroes to strip
-    U32 zcount = (zbitmask ? ctz32(zbitmask) : 60) / 4;
-
-    if (zcount < 8) // 8 or more digits
-    {
-       _mm_storeh_pd((double *)dst, _mm_castsi128_pd(_mm_srlv_epi64(result, _mm_set_epi32(zcount * 8))));
-
-       _mm_storeh_pd((double *)dst, _mm_castsi128_pd(_mm_srlv_epi64(result, _mm_set_epi32(zcount * 8))));
-    }
-    else // less than 8 digits
-    {      
-       _mm_storeh_pd((double *)dst, _mm_castsi128_pd(_mm_srlv_epi64(result, _mm_set_epi32((zcount - 8) * 8))));
-    }
-
-    return dst + (16 - zcount);
-
+    return dst + 16 - zcount;
 #elif ARCH_ARM64
-    U64 swapped = bswap_u64(x);
-    U32 zcount = (x ? ctz64(swapped) : 60) / 4;
+    uint8x8_t bytes = vreinterpret_u8_u64(vcreate_u64(bswap_u64(x << (zcount * 4))));
 
-    uint8x8_t bytes = vreinterpret_u8_u64(vcreate_u64(swapped >> (4*zcount)));
-
+    // 4-bit nibbles
     uint8x8x2_t nibbles2 = vzip_u8(vshr_n_u8(bytes, 4), bytes);
     uint8x16_t nibbles = vcombine_u8(nibbles2.val[0], nibbles2.val[1]);
     nibbles = vandq_u8(nibbles, vdupq_n_u8(0xf));
 
+    // nibbles -> ascii digit
     const char* table = "0123456789abcdef";
-    uint8x16_t result = vqtbl1q_u8(vld1q_u8((const uint8_t*)table), nibbles);
+    uint8x16_t result = vqtbl1q_u8(vld1q_u8((const U8*)table), nibbles);
 
     vst1q_u8(dst, result);
 
-    return dst + (16 - zcount);
+    return dst + 16 - zcount;
 #else
-*/
   read_only local_persist U8 hex_chars[16] = "0123456789abcdef";
   U8  tmp[16];
   U64 n = 0;
@@ -1581,6 +1562,7 @@ rb_bp_write_u64_hex(U8 *dst, U64 x)
     dst[i] = tmp[n - 1 - i];
   }
   return dst + n;
+#endif
 }
 
 internal inline U8 *
