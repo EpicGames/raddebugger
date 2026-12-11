@@ -70,10 +70,13 @@ if "%pgo%"=="1" (
 )
 
 :: --- Mix Git Commit ID ------------------------------------------------------
-call git rev-parse --is-inside-work-tree >nul 2>&1 && set in_git_tree=1
-if "%in_git_tree%"=="1" (
-  for /f %%i in ('call git describe --always --dirty')   do set auto_compile_flags=!auto_compile_flags! -DBUILD_GIT_HASH=\"%%i\"
-  for /f %%i in ('call git rev-parse HEAD')              do set auto_compile_flags=!auto_compile_flags! -DBUILD_GIT_HASH_FULL=\"%%i\"
+where /q git.exe
+if %errorlevel% equ 0 (
+  call git rev-parse --is-inside-work-tree >nul 2>&1 && set in_git_tree=1
+  if "%in_git_tree%"=="1" (
+    for /f %%i in ('call git describe --always --dirty')   do set auto_compile_flags=!auto_compile_flags! -DBUILD_GIT_HASH=\"%%i\"
+    for /f %%i in ('call git rev-parse HEAD')              do set auto_compile_flags=!auto_compile_flags! -DBUILD_GIT_HASH_FULL=\"%%i\"
+  )
 )
 
 :: --- Compile/Link Line Definitions ------------------------------------------
