@@ -1043,9 +1043,15 @@ internal S64 extend_sign64(U64 x, U64 size);
 internal F32 inf32(void);
 internal F32 neg_inf32(void);
 
-internal U16 bswap_u16(U16 x);
-internal U32 bswap_u32(U32 x);
-internal U64 bswap_u64(U64 x);
+#if COMPILER_MSVC
+# define bswap_u16(x) _byteswap_ushort(x)
+# define bswap_u32(x) _byteswap_ulong(x)
+# define bswap_u64(x) _byteswap_uint64(x)
+#else
+# define bswap_u16(x) __builtin_bswap16(x)
+# define bswap_u32(x) __builtin_bswap32(x)
+# define bswap_u64(x) __builtin_bswap64(x)
+#endif
 
 #if ARCH_LITTLE_ENDIAN
 # define from_be_u16(x) bswap_u16(x)

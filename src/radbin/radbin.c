@@ -1468,9 +1468,224 @@ rb_breakpad_lookup_line_at_voff(RDI_ParsedLineTable *line_info, U64 voff, U32 *o
   return 0;
 }
 
+// TODO: make a generic primite out of this for future large file prints
+
+typedef struct RB_BreakpadWriter
+{
+  Arena       *arena;
+  String8List *out;
+  U8          *buf;
+  U64          base;
+  U64          used;
+  U64          cap;
+} RB_BreakpadWriter;
+
 internal void
-rb_breakpad_emit_inline_scopes(Arena                   *arena,
-                               Arena                   *temp_arena,
+rb_bp_writer_commit(RB_BreakpadWriter *w)
+{
+  if (w->used > w->base) {
+    str8_list_push(w->arena, w->out, str8(w->buf + w->base, w->used - w->base));
+    w->base = w->used;
+  }
+}
+
+internal inline U8 *
+rb_bp_writer_reserve(RB_BreakpadWriter *w, U64 needed)
+{
+  if (w->used + needed > w->cap) {
+    rb_bp_writer_commit(w);
+    w->cap  = Max(MB(4), needed);
+    w->buf  = push_array_no_zero(w->arena, U8, w->cap);
+    w->base = 0;
+    w->used = 0;
+  }
+  return w->buf + w->used;
+}
+
+internal inline U8 *
+rb_bp_write_str8(U8 *dst, String8 s)
+{
+  MemoryCopy(dst, s.str, s.size);
+  return dst + s.size;
+}
+
+internal inline U8 *
+rb_bp_write_u64_hex(U8 *dst, U64 x)
+{
+
+  /*
+#if ARCH_X64
+    __m128i bytes = _mm_cvtsi64_si128(bswap_u64(x));
+
+    // 4-bit nibbles
+    __m128i nibbles = _mm_unpacklo_epi8(_mm_srli_epi64(bytes, 4), bytes);
+    nibbles = _mm_and_si128(nibbles, _mm_set1_epi8(0xf));
+
+    // which nibbles are 0 
+    __m128i zmask = _mm_cmpeq_epi8(nibbles, _mm_setzero_si128());
+
+    // if nibble > 9
+    __m128i mask = _mm_cmpgt_epi8(nibbles, _mm_set1_epi8(9));
+
+    // result for 0..9
+    __m128i result = _mm_add_epi8(nibbles, _mm_set1_epi8('0'));
+
+    // update for a..f
+    result = _mm_add_epi8(result, _mm_and_si128(mask, _mm_set1_epi8('a' - '0' - 10)));
+
+    // one bit per nibble
+    U16 zbitmask = _mm_movemask_epi8(zmask) + 1;
+
+    // how many zeroes to strip
+    U32 zcount = (zbitmask ? ctz32(zbitmask) : 60) / 4;
+
+    if (zcount < 8) // 8 or more digits
+    {
+       _mm_storeh_pd((double *)dst, _mm_castsi128_pd(_mm_srlv_epi64(result, _mm_set_epi32(zcount * 8))));
+
+       _mm_storeh_pd((double *)dst, _mm_castsi128_pd(_mm_srlv_epi64(result, _mm_set_epi32(zcount * 8))));
+    }
+    else // less than 8 digits
+    {      
+       _mm_storeh_pd((double *)dst, _mm_castsi128_pd(_mm_srlv_epi64(result, _mm_set_epi32((zcount - 8) * 8))));
+    }
+
+    return dst + (16 - zcount);
+
+#elif ARCH_ARM64
+    U64 swapped = bswap_u64(x);
+    U32 zcount = (x ? ctz64(swapped) : 60) / 4;
+
+    uint8x8_t bytes = vreinterpret_u8_u64(vcreate_u64(swapped >> (4*zcount)));
+
+    uint8x8x2_t nibbles2 = vzip_u8(vshr_n_u8(bytes, 4), bytes);
+    uint8x16_t nibbles = vcombine_u8(nibbles2.val[0], nibbles2.val[1]);
+    nibbles = vandq_u8(nibbles, vdupq_n_u8(0xf));
+
+    const char* table = "0123456789abcdef";
+    uint8x16_t result = vqtbl1q_u8(vld1q_u8((const uint8_t*)table), nibbles);
+
+    vst1q_u8(dst, result);
+
+    return dst + (16 - zcount);
+#else
+*/
+  read_only local_persist U8 hex_chars[16] = "0123456789abcdef";
+  U8  tmp[16];
+  U64 n = 0;
+  do {
+    tmp[n++] = hex_chars[x & 0xf];
+    x >>= 4;
+  } while (x != 0);
+  for (U64 i = 0; i < n; i += 1) {
+    dst[i] = tmp[n - 1 - i];
+  }
+  return dst + n;
+}
+
+internal inline U8 *
+rb_bp_write_u64_dec(U8 *dst, U64 val)
+{
+  U8  tmp[24];
+  U64 n = 0;
+  do {
+    tmp[n++] = (U8)('0' + (val % 10));
+    val /= 10;
+  } while (val != 0);
+  for (U64 i = 0; i < n; i += 1) {
+    dst[i] = tmp[n - 1 - i];
+  }
+  return dst + n;
+}
+
+internal inline U8 *
+rb_bp_write_s64_dec(U8 *dst, S64 val)
+{
+  if (val < 0) {
+    *dst++ = '-';
+    return rb_bp_write_u64_dec(dst, (U64)(-val));
+  }
+  return rb_bp_write_u64_dec(dst, (U64)val);
+}
+
+internal inline void
+rb_bp_write_inline_origin_line(RB_BreakpadWriter *w, U32 origin_id, String8 site_name)
+{
+  // "INLINE_ORIGIN " + dec + " " + site_name + "\n"
+  U64 max_len = 14 + 12 + 1 + site_name.size + 1;
+  U8 *start   = rb_bp_writer_reserve(w, max_len);
+  U8 *dst     = start;
+  MemoryCopy(dst, "INLINE_ORIGIN ", 14); dst += 14;
+  dst = rb_bp_write_u64_dec(dst, origin_id);
+  *dst++ = ' ';
+  dst = rb_bp_write_str8(dst, site_name);
+  *dst++ = '\n';
+  w->used += (U64)(dst - start);
+}
+
+internal inline void
+rb_bp_write_func_line(RB_BreakpadWriter *w, U64 voff_min, U64 size, String8 name)
+{
+  // "FUNC " + hex + " " + hex + " 0 " + name + "\n"
+  U64 max_len = 5 + 16 + 1 + 16 + 3 + name.size + 1;
+  U8 *start   = rb_bp_writer_reserve(w, max_len);
+  U8 *dst     = start;
+  MemoryCopy(dst, "FUNC ", 5); dst += 5;
+  dst = rb_bp_write_u64_hex(dst, voff_min);
+  *dst++ = ' ';
+  dst = rb_bp_write_u64_hex(dst, size);
+  *dst++ = ' ';
+  *dst++ = '0';
+  *dst++ = ' ';
+  dst = rb_bp_write_str8(dst, name);
+  *dst++ = '\n';
+  w->used += (U64)(dst - start);
+}
+
+internal inline void
+rb_bp_write_inline_line(RB_BreakpadWriter *w, U32 nest_level, U32 call_line, S64 call_file_id, U32 origin_id, Rng1U64 *clipped, U64 clipped_count)
+{
+  // "INLINE " + dec + " " + dec + " " + sdec + " " + dec + clipped_count * (" " + hex + " " + hex) + "\n"
+  U64 max_len = 7 + 12 + 12 + 24 + 12 + clipped_count * 34 + 2;
+  U8 *start   = rb_bp_writer_reserve(w, max_len);
+  U8 *dst     = start;
+  MemoryCopy(dst, "INLINE ", 7); dst += 7;
+  dst = rb_bp_write_u64_dec(dst, nest_level);
+  *dst++ = ' ';
+  dst = rb_bp_write_u64_dec(dst, call_line);
+  *dst++ = ' ';
+  dst = rb_bp_write_s64_dec(dst, call_file_id);
+  *dst++ = ' ';
+  dst = rb_bp_write_u64_dec(dst, origin_id);
+  for EachIndex(k, clipped_count) {
+    *dst++ = ' ';
+    dst = rb_bp_write_u64_hex(dst, clipped[k].min);
+    *dst++ = ' ';
+    dst = rb_bp_write_u64_hex(dst, clipped[k].max - clipped[k].min);
+  }
+  *dst++ = '\n';
+  w->used += (U64)(dst - start);
+}
+
+internal inline void
+rb_bp_write_line_span(RB_BreakpadWriter *w, U64 voff_min, U64 size, U32 line_num, U32 file_id)
+{
+  // hex + " " + hex + " " + dec + " " + dec + "\n"
+  U8 *start = rb_bp_writer_reserve(w, 64);
+  U8 *dst   = start;
+  dst = rb_bp_write_u64_hex(dst, voff_min);
+  *dst++ = ' ';
+  dst = rb_bp_write_u64_hex(dst, size);
+  *dst++ = ' ';
+  dst = rb_bp_write_u64_dec(dst, line_num);
+  *dst++ = ' ';
+  dst = rb_bp_write_u64_dec(dst, file_id);
+  *dst++ = '\n';
+  w->used += (U64)(dst - start);
+}
+
+internal void
+rb_breakpad_emit_inline_scopes(Arena                   *temp_arena,
                                RDI_Parsed              *rdi,
                                RDI_Scope               *scopes,
                                U64                      scope_count,
@@ -1486,7 +1701,7 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
                                RDIM_Rng1U64             func_range,
                                U32                      nest_level,
                                U32                     *next_span_priority,
-                               String8List             *out,
+                               RB_BreakpadWriter       *out,
                                RB_BreakpadLineSpanList *spans)
 {
   for (U32 child_idx = parent_scope->first_child_scope_idx;
@@ -1505,10 +1720,15 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
       U64 vopl   = Min(child->voff_range_opl, scope_voff_count);
 
       // Collect ranges of this inline site that overlap the current FUNC range.
-      Temp       rng_temp = scratch_begin(&temp_arena, 1);
-      U64        max_rngs = vopl > vfirst ? (vopl - vfirst) / 2 : 0;
-      Rng1U64   *clipped  = max_rngs ? push_array_no_zero(rng_temp.arena, Rng1U64, max_rngs) : 0;
-      U64        clipped_count = 0;
+      Rng1U64  inline_clipped[8];
+      Temp     rng_temp = {0};
+      U64      max_rngs = vopl > vfirst ? (vopl - vfirst) / 2 : 0;
+      Rng1U64 *clipped  = inline_clipped;
+      if (max_rngs > ArrayCount(inline_clipped)) {
+        rng_temp = scratch_begin(&temp_arena, 1);
+        clipped  = push_array_no_zero(rng_temp.arena, Rng1U64, max_rngs);
+      }
+      U64 clipped_count = 0;
       for (U64 vi = vfirst; vi + 1 < vopl; vi += 2) {
         U64 rmin = Max(scope_voffs[vi + 0], func_range.min);
         U64 rmax = Min(scope_voffs[vi + 1], func_range.max);
@@ -1530,13 +1750,7 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
         U32 name_idx  = site->name_string_idx < string_table_count ? site->name_string_idx : 0;
         U32 origin_id = origin_id_from_str_idx[name_idx];
 
-        String8List parts = {0};
-        str8_list_pushf(rng_temp.arena, &parts, "INLINE %u %u %I64d %u", nest_level, call_line, call_file_id, origin_id);
-        for EachIndex(k, clipped_count) {
-          str8_list_pushf(rng_temp.arena, &parts, " %I64x %I64x", clipped[k].min, clipped[k].max - clipped[k].min);
-        }
-        str8_list_push(rng_temp.arena, &parts, s("\n"));
-        str8_list_push(arena, out, str8_list_join(arena, &parts, 0));
+        rb_bp_write_inline_line(out, nest_level, call_line, call_file_id, origin_id, clipped, clipped_count);
 
         // collect this inline site's own line spans with monotonically increasing DFS priority
         if (child_info.count != 0) {
@@ -1547,14 +1761,16 @@ rb_breakpad_emit_inline_scopes(Arena                   *arena,
         }
 
         // Recurse into nested inlines in DFS order so parent INLINE precedes child INLINE.
-        rb_breakpad_emit_inline_scopes(arena, temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
+        rb_breakpad_emit_inline_scopes(temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
                                        inline_sites, inline_site_count, origin_id_from_str_idx, string_table_count,
                                        source_file_count, child, &child_info, func_range, nest_level + 1, next_span_priority, out, spans);
       }
-      scratch_end(rng_temp);
+      if (rng_temp.arena != 0) {
+        scratch_end(rng_temp);
+      }
     } else {
       // Lexical block: preserve nest_level and parent_line_info.
-      rb_breakpad_emit_inline_scopes(arena, temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
+      rb_breakpad_emit_inline_scopes(temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
                                      inline_sites, inline_site_count, origin_id_from_str_idx, string_table_count,
                                      source_file_count, child, parent_line_info, func_range, nest_level, next_span_priority, out, spans);
     }
@@ -1578,22 +1794,29 @@ rb_emit_breakpad(Arena       *arena,
     String8List  dump;
     String8List *lane_file_dumps;
     String8List  inline_origin_dumps;
-    String8List *lane_func_dumps;
+    String8List *func_chunk_dumps;
+    U64          func_chunk_count;
+    U64          func_chunk_cursor;
     U64          inline_site_count;
     U64          string_table_count;
     U32         *origin_id_from_str_idx;
   } P2B_Shared;
+  enum { RB_BREAKPAD_PROC_CHUNK_SIZE = 256 };
   P2B_Shared *p2b_shared = 0;
   if (lane_idx() == 0) {
     U64 inline_site_count  = 0;
     U64 string_table_count = 0;
+    U64 proc_count         = 0;
+    rdi_table_from_name(rdi, Procedures, &proc_count);
     if (emit_inlines) {
       rdi_table_from_name(rdi, InlineSites, &inline_site_count);
       rdi_table_from_name(rdi, StringTable, &string_table_count);
     }
+    U64 func_chunk_count = (proc_count + RB_BREAKPAD_PROC_CHUNK_SIZE - 1) / RB_BREAKPAD_PROC_CHUNK_SIZE;
     p2b_shared                     = push_array(arena, P2B_Shared, 1);
     p2b_shared->lane_file_dumps    = push_array(arena, String8List, lane_count());
-    p2b_shared->lane_func_dumps    = push_array(arena, String8List, lane_count());
+    p2b_shared->func_chunk_count   = func_chunk_count;
+    p2b_shared->func_chunk_dumps   = push_array(arena, String8List, Max(1, func_chunk_count));
     p2b_shared->inline_site_count  = inline_site_count;
     p2b_shared->string_table_count = Max(1, string_table_count);
     if (emit_inlines && inline_site_count > 1) {
@@ -1733,7 +1956,6 @@ rb_emit_breakpad(Arena       *arena,
     RDI_Symbol     *procs                   = rdi_table_from_name(rdi, Procedures, &proc_count);
     U64             scope_voff_count        = 0;
     U64            *scope_voffs             = rdi_table_from_name(rdi, ScopeVOffData, &scope_voff_count);
-    Rng1U64         proc_range              = lane_range(proc_count);
     B32             have_inlines            = emit_inlines && inline_site_count > 1 && origin_id_from_str_idx != 0;
 
     ProfScope("dump FILE records") {
@@ -1753,7 +1975,6 @@ rb_emit_breakpad(Arena       *arena,
     }
 
     if (have_inlines && lane_idx() == 0) ProfScope("dump INLINE_ORIGIN records") {
-      Temp origin_temp = temp_begin(scratch.arena);
       U64  string_offs_count = 0;
       U32 *string_offs       = rdi_table_from_name(rdi, StringTable, &string_offs_count);
       U64  string_data_size  = 0;
@@ -1762,11 +1983,10 @@ rb_emit_breakpad(Arena       *arena,
       // origin_id_from_str_idx temporarily stores (origin_id + 1); 0 means unseen
       U32 next_origin          = 0;
       U32 omitted_origin_plus1 = 0;
-      U64 buf_cap  = MB(4);
-      U8 *buf      = push_array_no_zero(arena, U8, buf_cap);
-      U64 buf_used = 0;
-
-      String8 prefix       = s("INLINE_ORIGIN ");
+      RB_BreakpadWriter writer = {
+        .arena = arena,
+        .out   = &p2b_shared->inline_origin_dumps,
+      };
       String8 omitted_name = s("<name omitted>");
 
       for (U64 site_idx = 1; site_idx < inline_site_count; site_idx += 1) {
@@ -1805,30 +2025,10 @@ rb_emit_breakpad(Arena       *arena,
           origin_id_from_str_idx[name_idx] = origin_id + 1;
         }
 
-        Temp    num_temp = temp_begin(origin_temp.arena);
-        String8 num_str  = str8_from_u64(num_temp.arena, origin_id, 10, 0, 0);
-        U64     line_len = prefix.size + num_str.size + 1 + site_name.size + 1;
-        if (buf_used + line_len > buf_cap) {
-          if (buf_used != 0) {
-            str8_list_push(arena, &p2b_shared->inline_origin_dumps, str8(buf, buf_used));
-          }
-          buf_cap  = Max(MB(4), line_len);
-          buf      = push_array_no_zero(arena, U8, buf_cap);
-          buf_used = 0;
-        }
-        U8 *dst = buf + buf_used;
-        MemoryCopy(dst, prefix.str, prefix.size);       dst += prefix.size;
-        MemoryCopy(dst, num_str.str, num_str.size);     dst += num_str.size;
-        *dst++ = ' ';
-        MemoryCopy(dst, site_name.str, site_name.size); dst += site_name.size;
-        *dst++ = '\n';
-        buf_used += line_len;
-        temp_end(num_temp);
+        rb_bp_write_inline_origin_line(&writer, origin_id, site_name);
       }
 
-      if (buf_used != 0) {
-        str8_list_push(arena, &p2b_shared->inline_origin_dumps, str8(buf, buf_used));
-      }
+      rb_bp_writer_commit(&writer);
 
       // convert stored (origin_id + 1) to 0-based origin_id
       for EachIndex(str_idx, string_table_count) {
@@ -1836,101 +2036,112 @@ rb_emit_breakpad(Arena       *arena,
           origin_id_from_str_idx[str_idx] -= 1;
         }
       }
-
-      temp_end(origin_temp);
     }
     if (have_inlines) {
       lane_sync();
     }
 
     ProfScope("dump FUNC records") {
-      for EachInRange(idx, proc_range) {
-        // Breakpad FUNC records carry a single contiguous range, so emit one
-        // FUNC + clipped line block per non-empty voff range of the procedure.
-        String8List *out        = &p2b_shared->lane_func_dumps[lane_idx()];
-        RDI_Symbol  *proc       = &procs[idx];
-        RDI_Scope   *root_scope = rdi_element_from_name_idx(rdi, Scopes, proc->root_scope_idx);
+      U64 chunk_count = p2b_shared->func_chunk_count;
+      RB_BreakpadWriter writer = {
+        .arena = arena,
+      };
+      for (;;) {
+        U64 chunk_idx = ins_atomic_u64_inc_eval(&p2b_shared->func_chunk_cursor) - 1;
+        if (chunk_idx >= chunk_count) { break; }
 
-        U64 voff_first = Min(root_scope->voff_range_first, scope_voff_count);
-        U64 voff_opl   = Min(root_scope->voff_range_opl, scope_voff_count);
-        if (voff_first + 1 >= voff_opl) { continue; }
+        U64 idx_min = chunk_idx * RB_BREAKPAD_PROC_CHUNK_SIZE;
+        U64 idx_opl = Min(idx_min + RB_BREAKPAD_PROC_CHUNK_SIZE, proc_count);
+        writer.out  = &p2b_shared->func_chunk_dumps[chunk_idx];
 
-        Temp    temp = temp_begin(scratch.arena);
-        String8 name = {0};
+        for (U64 idx = idx_min; idx < idx_opl; idx += 1) {
+          // breakpad FUNC records carry a single contiguous range, so emit one
+          // FUNC + clipped line block per non-empty voff range of the procedure
+          RDI_Symbol *proc       = &procs[idx];
+          RDI_Scope  *root_scope = rdi_element_from_name_idx(rdi, Scopes, proc->root_scope_idx);
 
-        for (U64 voff_idx = voff_first; voff_idx + 1 < voff_opl; voff_idx += 2) {
-          RDIM_Rng1U64 voff_range = {
-            scope_voffs[voff_idx + 0],
-            scope_voffs[voff_idx + 1],
-          };
-          if (voff_range.min >= voff_range.max) { continue; }
+          U64 voff_first = Min(root_scope->voff_range_first, scope_voff_count);
+          U64 voff_opl   = Min(root_scope->voff_range_opl, scope_voff_count);
+          if (voff_first + 1 >= voff_opl) { continue; }
 
-          // dump function header
-          if (name.size == 0) {
-            if (str8_from_rdi_string_idx(rdi, proc->name_string_idx).size == 0) {
-              name = str8_from_rdi_string_idx(rdi, proc->link_name_string_idx);
-            }
+          Temp    temp = temp_begin(scratch.arena);
+          String8 name = {0};
+
+          for (U64 voff_idx = voff_first; voff_idx + 1 < voff_opl; voff_idx += 2) {
+            RDIM_Rng1U64 voff_range = {
+              scope_voffs[voff_idx + 0],
+              scope_voffs[voff_idx + 1],
+            };
+            if (voff_range.min >= voff_range.max) { continue; }
+
+            // dump function header
             if (name.size == 0) {
-              name = fully_qualified_str8_from_rdi_symbol(temp.arena, rdi, proc);
-            }
-          }
-          str8_list_pushf(arena, out, "FUNC %I64x %I64x %I64x %S\n", voff_range.min, voff_range.max - voff_range.min, 0ull, name);
-
-          // extract unit line table
-          RDI_Unit            *unit       = rdi_unit_from_voff(rdi, voff_range.min);
-          RDI_LineTable       *line_table = rdi_line_table_from_unit(rdi, unit);
-          RDI_ParsedLineTable  line_info  = {0};
-          rdi_parsed_from_line_table(rdi, line_table, &line_info);
-
-          if (have_inlines && root_scope->first_child_scope_idx != 0) {
-            Temp                    inline_temp        = temp_begin(temp.arena);
-            RB_BreakpadLineSpanList raw_spans          = {0};
-            RB_BreakpadLineSpanList resolved_spans     = {0};
-            U32                     next_span_priority = 1;
-            rb_breakpad_line_spans_append_from_table(inline_temp.arena, &line_info, voff_range.min, voff_range.max, source_file_count, 0, &raw_spans);
-            rb_breakpad_emit_inline_scopes(arena, inline_temp.arena, rdi, scopes, scope_count,
-                                           scope_voffs, scope_voff_count, inline_sites, inline_site_count,
-                                           origin_id_from_str_idx, string_table_count, source_file_count,
-                                           root_scope, &line_info, voff_range, 0, &next_span_priority, out, &raw_spans);
-            rb_breakpad_line_spans_resolve(inline_temp.arena, &raw_spans, &resolved_spans);
-            for EachIndex(s_idx, resolved_spans.count) {
-              RB_BreakpadLineSpan span = resolved_spans.v[s_idx];
-              str8_list_pushf(arena, out, "%I64x %I64x %u %u\n",
-                              span.voff_min,
-                              span.voff_opl - span.voff_min,
-                              span.line_num,
-                              span.file_idx - 1);
-            }
-            temp_end(inline_temp);
-          } else {
-            // find the interval containing the range start
-            U64 first = rdi_line_info_idx_range_from_voff(&line_info, voff_range.min, 0);
-            if (first == max_U64) {
-              first = 0;
-              if (line_info.count > 0 && voff_range.min >= line_info.voffs[line_info.count - 1]) {
-                first = line_info.count - 1;
+              if (str8_from_rdi_string_idx(rdi, proc->name_string_idx).size == 0) {
+                name = str8_from_rdi_string_idx(rdi, proc->link_name_string_idx);
+              }
+              if (name.size == 0) {
+                name = fully_qualified_str8_from_rdi_symbol(temp.arena, rdi, proc);
               }
             }
+            rb_bp_write_func_line(&writer, voff_range.min, voff_range.max - voff_range.min, name);
 
-            // advance by index so empty intervals and sequence-end gaps cannot stop
-            // the rest of the range; only emit nonempty spans clipped to the FUNC
-            for (U64 line_info_idx = first > 0 ? first - 1 : 0;
-                 line_info_idx < line_info.count && line_info.voffs[line_info_idx] < voff_range.max;
-                 line_info_idx += 1) {
-              RDI_Line *line          = &line_info.lines[line_info_idx];
-              U64       line_voff_min = Max(line_info.voffs[line_info_idx], voff_range.min);
-              U64       line_voff_opl = Min(line_info.voffs[line_info_idx + 1], voff_range.max);
-              if (line->file_idx != 0 && line->file_idx < source_file_count && line_voff_min < line_voff_opl) {
-                str8_list_pushf(arena, out, "%I64x %I64x %u %u\n",
-                                line_voff_min,
-                                line_voff_opl - line_voff_min,
-                                line->line_num,
-                                line->file_idx - 1);
+            // extract unit line table
+            RDI_Unit            *unit       = rdi_unit_from_voff(rdi, voff_range.min);
+            RDI_LineTable       *line_table = rdi_line_table_from_unit(rdi, unit);
+            RDI_ParsedLineTable  line_info  = {0};
+            rdi_parsed_from_line_table(rdi, line_table, &line_info);
+
+            if (have_inlines && root_scope->first_child_scope_idx != 0) {
+              Temp                    inline_temp        = temp_begin(temp.arena);
+              RB_BreakpadLineSpanList raw_spans          = {0};
+              RB_BreakpadLineSpanList resolved_spans     = {0};
+              U32                     next_span_priority = 1;
+              rb_breakpad_line_spans_append_from_table(inline_temp.arena, &line_info, voff_range.min, voff_range.max, source_file_count, 0, &raw_spans);
+              rb_breakpad_emit_inline_scopes(inline_temp.arena, rdi, scopes, scope_count,
+                                             scope_voffs, scope_voff_count, inline_sites, inline_site_count,
+                                             origin_id_from_str_idx, string_table_count, source_file_count,
+                                             root_scope, &line_info, voff_range, 0, &next_span_priority, &writer, &raw_spans);
+              rb_breakpad_line_spans_resolve(inline_temp.arena, &raw_spans, &resolved_spans);
+              for EachIndex(s_idx, resolved_spans.count) {
+                RB_BreakpadLineSpan span = resolved_spans.v[s_idx];
+                rb_bp_write_line_span(&writer,
+                                      span.voff_min,
+                                      span.voff_opl - span.voff_min,
+                                      span.line_num,
+                                      span.file_idx - 1);
+              }
+              temp_end(inline_temp);
+            } else {
+              // find the interval containing the range start
+              U64 first = rdi_line_info_idx_range_from_voff(&line_info, voff_range.min, 0);
+              if (first == max_U64) {
+                first = 0;
+                if (line_info.count > 0 && voff_range.min >= line_info.voffs[line_info.count - 1]) {
+                  first = line_info.count - 1;
+                }
+              }
+
+              // advance by index so empty intervals and sequence-end gaps cannot stop
+              // the rest of the range; only emit nonempty spans clipped to the FUNC
+              for (U64 line_info_idx = first > 0 ? first - 1 : 0;
+                   line_info_idx < line_info.count && line_info.voffs[line_info_idx] < voff_range.max;
+                   line_info_idx += 1) {
+                RDI_Line *line          = &line_info.lines[line_info_idx];
+                U64       line_voff_min = Max(line_info.voffs[line_info_idx], voff_range.min);
+                U64       line_voff_opl = Min(line_info.voffs[line_info_idx + 1], voff_range.max);
+                if (line->file_idx != 0 && line->file_idx < source_file_count && line_voff_min < line_voff_opl) {
+                  rb_bp_write_line_span(&writer,
+                                        line_voff_min,
+                                        line_voff_opl - line_voff_min,
+                                        line->line_num,
+                                        line->file_idx - 1);
+                }
               }
             }
           }
+          temp_end(temp);
         }
-        temp_end(temp);
+        rb_bp_writer_commit(&writer);
       }
     }
     lane_sync();
@@ -1942,8 +2153,8 @@ rb_emit_breakpad(Arena       *arena,
       if (have_inlines) {
         str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->inline_origin_dumps);
       }
-      for EachIndex(ln_idx, lane_count()) {
-        str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->lane_func_dumps[ln_idx]);
+      for EachIndex(chunk_idx, p2b_shared->func_chunk_count) {
+        str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->func_chunk_dumps[chunk_idx]);
       }
       ProfScope("dump PUBLIC records") {
         String8List publics = rb_breakpad_public_records(arena, rdi, exe, dbg, emit_multiple_marker);
