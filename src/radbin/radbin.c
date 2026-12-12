@@ -121,10 +121,20 @@ rb_breakpad_help(void)
   fprintf(stderr, "  Options:\n");
   fprintf(stderr, "    --breakpad_module_name:<name>\n");
   fprintf(stderr, "                     Override the module name emitted in the MODULE header.\n");
+  fprintf(stderr, "    --breakpad_remap_path:<from>=<to>\n");
+  fprintf(stderr, "                     Remap a directory prefix in FILE records before optional case fixup\n");
+  fprintf(stderr, "                     and prefix stripping. May be specified multiple times (or comma-separated);\n");
+  fprintf(stderr, "                     prefixes are matched case-insensitively and slash-insensitively, longest first.\n");
+  fprintf(stderr, "                     Example: \"-breakpad_remap_path:Z:/UEVFS/Root=C:/devel/project\"\n");
+  fprintf(stderr, "    --breakpad_fix_path_case\n");
+  fprintf(stderr, "                     Resolve real filesystem casing for FILE paths on disk (Windows).\n");
+  fprintf(stderr, "                     When --breakpad_strip_path_prefix is also set, only paths matching\n");
+  fprintf(stderr, "                     the strip prefix are resolved against the local filesystem.\n");
   fprintf(stderr, "    --breakpad_strip_path_prefix:<path>\n");
   fprintf(stderr, "                     Match a directory prefix case-insensitively, ignoring slash direction,\n");
-  fprintf(stderr, "                     then remove it without changing the remaining path.\n");
-  fprintf(stderr, "                     Unmatched paths are unchanged; no filesystem lookups are performed.\n");
+  fprintf(stderr, "                     then remove it and normalize remaining slashes to '/'.\n");
+  fprintf(stderr, "                     Unmatched paths are unchanged; no filesystem lookups are performed\n");
+  fprintf(stderr, "                     unless --breakpad_fix_path_case is also set.\n");
   fprintf(stderr, "                     Example: \"-breakpad_strip_path_prefix:c:\\devel\\projects\"\n");
   fprintf(stderr, "    --breakpad_multiple_symbols\n");
   fprintf(stderr, "                     Emit the 'm' marker on PUBLIC records with multiple aliased symbols.\n");
@@ -296,13 +306,359 @@ rb_find_dwarf_input_in_dsym_zip(ZIP_Archive *zip, String8 *error)
 }
 
 internal String8
-rb_breakpad_file_path(String8 prefix, String8 path)
+rb_normalize_dir_prefix(Arena *arena, String8 dir)
+{
+  String8 result = str8_copy(arena, dir);
+  for EachIndex(i, result.size) {
+    if (result.str[i] == '\\') {
+      result.str[i] = '/';
+    }
+  }
+  while (result.size > 1 && result.str[result.size - 1] == '/' && result.str[result.size - 2] == '/') {
+    result.size -= 1;
+  }
+  if (result.size != 0 && result.str[result.size - 1] != '/') {
+    result = str8_cat(arena, result, s("/"));
+  }
+  return result;
+}
+
+internal String8
+rb_forward_slashes_from_str8(Arena *arena, String8 path)
+{
+  B32 has_backslash = 0;
+  for EachIndex(i, path.size) {
+    if (path.str[i] == '\\') {
+      has_backslash = 1;
+      break;
+    }
+  }
+  if ( ! has_backslash) {
+    return path;
+  }
+  String8 result = str8_copy(arena, path);
+  for EachIndex(i, result.size) {
+    if (result.str[i] == '\\') {
+      result.str[i] = '/';
+    }
+  }
+  return result;
+}
+
+internal B32
+rb_parse_breakpad_path_remaps(Arena *arena, CmdLine *cmdline, String8Array *from_out, String8Array *to_out, String8 *error_out)
+{
+  Temp scratch = scratch_begin(&arena, 1);
+  String8List from_list = {0};
+  String8List to_list   = {0};
+  B32 ok = 1;
+  B32 after_passthrough = 0;
+
+  for (U64 arg_idx = 1; arg_idx < cmdline->argc; arg_idx += 1) {
+    String8 raw = str8_cstring(cmdline->argv[arg_idx]);
+    if (after_passthrough) {
+      break;
+    }
+    if (str8_match(raw, s("--"), 0)) {
+      after_passthrough = 1;
+      continue;
+    }
+
+    String8 opt = raw;
+    if (str8_match(str8_prefix(opt, 2), s("--"), 0)) {
+      opt = str8_skip(opt, 2);
+    } else if (str8_match(str8_prefix(opt, 1), s("-"), 0)) {
+      opt = str8_skip(opt, 1);
+    } else if (OperatingSystem_CURRENT == OperatingSystem_Windows && str8_match(str8_prefix(opt, 1), s("/"), 0)) {
+      opt = str8_skip(opt, 1);
+    } else {
+      continue;
+    }
+
+    U64 colon_pos = str8_find_needle(opt, 0, s(":"), 0);
+    U64 eq_pos    = str8_find_needle(opt, 0, s("="), 0);
+    U64 sep_pos   = Min(colon_pos, eq_pos);
+    String8 name  = str8_prefix(opt, sep_pos);
+    if ( ! str8_match(name, s("breakpad_remap_path"), 0)) {
+      continue;
+    }
+    if (sep_pos >= opt.size) {
+      *error_out = s("--breakpad_remap_path requires <from>=<to>.");
+      ok = 0;
+      break;
+    }
+    String8 spec = str8_skip(opt, sep_pos + 1);
+    U8 splits[] = { ',' };
+    String8List entries = str8_split(scratch.arena, spec, splits, ArrayCount(splits), StringSplitFlag_KeepEmpties);
+    if (entries.node_count == 0) {
+      *error_out = s("--breakpad_remap_path requires <from>=<to>.");
+      ok = 0;
+      break;
+    }
+    for EachNode(n, String8Node, entries.first) {
+      U64 map_eq = str8_find_needle(n->string, 0, s("="), 0);
+      if (map_eq == 0 || map_eq + 1 >= n->string.size ||
+          str8_find_needle(n->string, map_eq + 1, s("="), 0) < n->string.size) {
+        *error_out = s("--breakpad_remap_path entries must be <from>=<to> with nonempty paths.");
+        ok = 0;
+        break;
+      }
+      String8 from = rb_normalize_dir_prefix(arena, str8_prefix(n->string, map_eq));
+      String8 to   = rb_normalize_dir_prefix(arena, str8_skip(n->string, map_eq + 1));
+      str8_list_push(scratch.arena, &from_list, from);
+      str8_list_push(scratch.arena, &to_list, to);
+    }
+    if ( ! ok) {
+      break;
+    }
+  }
+
+  if (ok && from_list.node_count != 0) {
+    String8Array from_arr = str8_array_from_list(arena, &from_list);
+    String8Array to_arr   = str8_array_from_list(arena, &to_list);
+    // Stable insertion sort by descending from-prefix length so more specific prefixes match first.
+    for (U64 i = 1; i < from_arr.count; i += 1) {
+      String8 key_from = from_arr.v[i];
+      String8 key_to   = to_arr.v[i];
+      U64 j = i;
+      while (j > 0 && from_arr.v[j - 1].size < key_from.size) {
+        from_arr.v[j] = from_arr.v[j - 1];
+        to_arr.v[j]   = to_arr.v[j - 1];
+        j -= 1;
+      }
+      from_arr.v[j] = key_from;
+      to_arr.v[j]   = key_to;
+    }
+    *from_out = from_arr;
+    *to_out   = to_arr;
+  }
+
+  scratch_end(scratch);
+  return ok;
+}
+
+#if OS_WINDOWS
+typedef struct RB_DirCaseEntry RB_DirCaseEntry;
+struct RB_DirCaseEntry
+{
+  RB_DirCaseEntry *next;
+  U64              hash;
+  String8          lower_name;
+  String8          real_name;
+};
+
+typedef struct RB_DirCaseNode RB_DirCaseNode;
+struct RB_DirCaseNode
+{
+  RB_DirCaseNode   *next;
+  U64               hash;
+  String8           lower_dir;
+  U64               entry_slots_count;
+  RB_DirCaseEntry **entry_slots;
+};
+
+typedef struct RB_PathCaseCache
+{
+  Arena           *arena;
+  RWMutex          rw_mutex;
+  U64              dir_slots_count;
+  RB_DirCaseNode **dir_slots;
+} RB_PathCaseCache;
+
+internal RB_PathCaseCache *
+rb_path_case_cache_alloc(Arena *arena)
+{
+  RB_PathCaseCache *cache = push_array(arena, RB_PathCaseCache, 1);
+  cache->arena            = arena_alloc();
+  cache->rw_mutex         = rw_mutex_alloc();
+  cache->dir_slots_count  = 4096;
+  cache->dir_slots        = push_array(arena, RB_DirCaseNode *, cache->dir_slots_count);
+  return cache;
+}
+
+internal void
+rb_path_case_cache_release(RB_PathCaseCache *cache)
+{
+  if (cache != 0) {
+    rw_mutex_release(cache->rw_mutex);
+    arena_release(cache->arena);
+  }
+}
+
+internal String8
+rb_path_case_lookup_child(Arena *arena, RB_PathCaseCache *cache, String8 dir_path, String8 child_name)
+{
+  Temp scratch = scratch_begin(&arena, 1);
+  String8 lower_dir  = lower_from_str8(scratch.arena, dir_path);
+  String8 lower_name = lower_from_str8(scratch.arena, child_name);
+  U64 dir_hash       = u64_hash_from_str8(lower_dir);
+  U64 dir_slot       = dir_hash % cache->dir_slots_count;
+
+  RB_DirCaseNode *dir_node = 0;
+  RWMutexScope(cache->rw_mutex, 0) {
+    for (RB_DirCaseNode *n = cache->dir_slots[dir_slot]; n != 0; n = n->next) {
+      if (n->hash == dir_hash && str8_match(n->lower_dir, lower_dir, 0)) {
+        dir_node = n;
+        break;
+      }
+    }
+  }
+
+  if (dir_node == 0) {
+    // Enumerate the directory outside the write lock, then commit once.
+    String8List real_names = {0};
+    FileIter *iter = file_iter_begin(scratch.arena, dir_path, 0);
+    for (FileInfo info = {0}; file_iter_next(scratch.arena, iter, &info);) {
+      str8_list_push(scratch.arena, &real_names, info.name);
+    }
+    file_iter_end(iter);
+
+    RWMutexScope(cache->rw_mutex, 1) {
+      for (RB_DirCaseNode *n = cache->dir_slots[dir_slot]; n != 0; n = n->next) {
+        if (n->hash == dir_hash && str8_match(n->lower_dir, lower_dir, 0)) {
+          dir_node = n;
+          break;
+        }
+      }
+      if (dir_node == 0) {
+        dir_node = push_array(cache->arena, RB_DirCaseNode, 1);
+        dir_node->hash      = dir_hash;
+        dir_node->lower_dir = str8_copy(cache->arena, lower_dir);
+        if (real_names.node_count != 0) {
+          dir_node->entry_slots_count = Max(16, real_names.node_count * 2);
+          dir_node->entry_slots       = push_array(cache->arena, RB_DirCaseEntry *, dir_node->entry_slots_count);
+          for EachNode(rn, String8Node, real_names.first) {
+            String8 e_lower = lower_from_str8(cache->arena, rn->string);
+            U64     e_hash  = u64_hash_from_str8(e_lower);
+            U64     e_slot  = e_hash % dir_node->entry_slots_count;
+            RB_DirCaseEntry *entry = push_array(cache->arena, RB_DirCaseEntry, 1);
+            entry->hash       = e_hash;
+            entry->lower_name = e_lower;
+            entry->real_name  = str8_copy(cache->arena, rn->string);
+            SLLStackPush(dir_node->entry_slots[e_slot], entry);
+          }
+        }
+        SLLStackPush(cache->dir_slots[dir_slot], dir_node);
+      }
+    }
+  }
+
+  String8 result = {0};
+  if (dir_node != 0 && dir_node->entry_slots_count != 0) {
+    U64 name_hash = u64_hash_from_str8(lower_name);
+    U64 name_slot = name_hash % dir_node->entry_slots_count;
+    for EachNode(e, RB_DirCaseEntry, dir_node->entry_slots[name_slot]) {
+      if (e->hash == name_hash && str8_match(e->lower_name, lower_name, 0)) {
+        result = str8_copy(arena, e->real_name);
+        break;
+      }
+    }
+  }
+
+  scratch_end(scratch);
+  return result;
+}
+
+internal String8
+rb_fix_path_case_under_root(Arena *arena, RB_PathCaseCache *cache, String8 root_prefix, String8 path)
+{
+  // root_prefix is normalized with forward slashes and trailing '/'.
+  // path is normalized with forward slashes.
+  // If root_prefix is nonempty, resolve components starting after root_prefix; otherwise resolve after drive prefix (e.g. "C:/").
+  U64 start_off = 0;
+  if (root_prefix.size != 0) {
+    if (path.size <= root_prefix.size ||
+        !str8_match(str8_prefix(path, root_prefix.size), root_prefix, StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive)) {
+      return path;
+    }
+    start_off = root_prefix.size;
+  } else if (path.size >= 3 && path.str[1] == ':' && path.str[2] == '/') {
+    start_off = 3;
+  } else {
+    return path;
+  }
+
+  Temp scratch = scratch_begin(&arena, 1);
+  String8 result = str8_copy(arena, path);
+  // Copy root_prefix casing for the prefix portion so filesystem queries use its casing.
+  if (root_prefix.size != 0) {
+    MemoryCopy(result.str, root_prefix.str, root_prefix.size);
+  }
+
+  U64 cursor = start_off;
+  while (cursor < result.size) {
+    U64 seg_start = cursor;
+    while (cursor < result.size && result.str[cursor] != '/') {
+      cursor += 1;
+    }
+    U64 seg_len = cursor - seg_start;
+    if (seg_len != 0) {
+      String8 parent_dir = str8_prefix(result, seg_start > 1 ? seg_start - 1 : seg_start);
+      String8 seg        = str8(result.str + seg_start, seg_len);
+      String8 real_name  = rb_path_case_lookup_child(scratch.arena, cache, parent_dir, seg);
+      if (real_name.size == 0) {
+        // Component does not exist on disk; leave remaining segments unchanged.
+        break;
+      }
+      if (real_name.size == seg_len) {
+        MemoryCopy(result.str + seg_start, real_name.str, seg_len);
+      } else {
+        // Rare case where UTF-8 byte length differs after case resolution.
+        String8 prefix = str8_prefix(result, seg_start);
+        String8 suffix = str8_skip(result, seg_start + seg_len);
+        result = str8f(arena, "%S%S%S", prefix, real_name, suffix);
+        cursor = seg_start + real_name.size;
+      }
+    }
+    if (cursor < result.size && result.str[cursor] == '/') {
+      cursor += 1;
+    }
+  }
+
+  scratch_end(scratch);
+  return result;
+}
+#endif
+
+internal String8
+rb_breakpad_file_path(Arena        *arena,
+                      String8Array  remap_from,
+                      String8Array  remap_to,
+                      B32           fix_path_case,
+                      void         *case_cache,
+                      String8       strip_prefix,
+                      String8       path)
 {
   String8 result = path;
-  if (prefix.size != 0 && path.size > prefix.size &&
-      str8_match(str8_prefix(path, prefix.size), prefix, StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive)) {
-    result = str8_skip(path, prefix.size);
+
+  // 1. Remap virtual/build prefixes to local paths (longest matching prefix first).
+  for EachIndex(i, remap_from.count) {
+    String8 from = remap_from.v[i];
+    if (from.size != 0 && result.size > from.size &&
+        str8_match(str8_prefix(result, from.size), from, StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive)) {
+      String8 tail = rb_forward_slashes_from_str8(arena, str8_skip(result, from.size));
+      result = str8_cat(arena, remap_to.v[i], tail);
+      break;
+    }
   }
+
+  // 2. Optionally resolve real on-disk casing (Windows only).
+#if OS_WINDOWS
+  if (fix_path_case && case_cache != 0) {
+    result = rb_forward_slashes_from_str8(arena, result);
+    result = rb_fix_path_case_under_root(arena, (RB_PathCaseCache *)case_cache, strip_prefix, result);
+  }
+#else
+  (void)fix_path_case;
+  (void)case_cache;
+#endif
+
+  // 3. Strip root prefix and normalize remaining slashes to '/'.
+  if (strip_prefix.size != 0 && result.size > strip_prefix.size &&
+      str8_match(str8_prefix(result, strip_prefix.size), strip_prefix, StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive)) {
+    result = rb_forward_slashes_from_str8(arena, str8_skip(result, strip_prefix.size));
+  }
+
   return result;
 }
 
@@ -1760,15 +2116,18 @@ rb_breakpad_emit_inline_scopes(Arena                   *temp_arena,
 }
 
 internal B32
-rb_emit_breakpad(Arena       *arena,
-                 RDI_Parsed  *rdi,
-                 RB_File     *exe,
-                 RB_File     *dbg,
-                 String8      module_name_override,
-                 String8      strip_prefix,
-                 B32          emit_multiple_marker,
-                 B32          emit_inlines,
-                 String8List *out_blobs)
+rb_emit_breakpad(Arena        *arena,
+                 RDI_Parsed   *rdi,
+                 RB_File      *exe,
+                 RB_File      *dbg,
+                 String8       module_name_override,
+                 String8Array  remap_from,
+                 String8Array  remap_to,
+                 B32           fix_path_case,
+                 String8       strip_prefix,
+                 B32           emit_multiple_marker,
+                 B32           emit_inlines,
+                 String8List  *out_blobs)
 {
   Temp scratch = scratch_begin(&arena, 1);
 
@@ -1785,6 +2144,7 @@ rb_emit_breakpad(Arena       *arena,
     U64          string_table_count;
     U8          *str_used;
     U32         *origin_id_from_str_idx;
+    void        *case_cache;
   } P2B_Shared;
   enum { RB_BREAKPAD_PROC_CHUNK_SIZE = 256 };
   P2B_Shared *p2b_shared = 0;
@@ -1810,6 +2170,11 @@ rb_emit_breakpad(Arena       *arena,
       p2b_shared->str_used               = push_array(scratch.arena, U8,  p2b_shared->string_table_count);
       p2b_shared->origin_id_from_str_idx = push_array(scratch.arena, U32, p2b_shared->string_table_count);
     }
+#if OS_WINDOWS
+    if (fix_path_case) {
+      p2b_shared->case_cache = rb_path_case_cache_alloc(scratch.arena);
+    }
+#endif
   }
   lane_sync_u64(&p2b_shared, 0);
 
@@ -1947,19 +2312,20 @@ rb_emit_breakpad(Arena       *arena,
     B32             have_inlines            = emit_inlines && inline_site_count > 1 && origin_id_from_str_idx != 0;
 
     ProfScope("dump FILE records") {
-      if (strip_prefix.size != 0 && !char_is_slash(strip_prefix.str[strip_prefix.size - 1])) {
-        strip_prefix = push_str8_cat(arena, strip_prefix, s("/"));
+      if (strip_prefix.size != 0) {
+        strip_prefix = rb_normalize_dir_prefix(scratch.arena, strip_prefix);
       }
       if (source_file_count > 0) {
         Rng1U64 range = lane_range(source_file_count - 1);
         for EachInRange(idx, range) {
           Temp temp = temp_begin(scratch.arena);
           String8 src_path = str8_from_rdi_path_node_idx(temp.arena, rdi, source_files[idx + 1].file_path_node_idx);
-          src_path = rb_breakpad_file_path(strip_prefix, src_path);
+          src_path = rb_breakpad_file_path(temp.arena, remap_from, remap_to, fix_path_case, p2b_shared->case_cache, strip_prefix, src_path);
           str8_list_pushf(arena, &p2b_shared->lane_file_dumps[lane_idx()], "FILE %I64u %S\n", idx, src_path);
           temp_end(temp);
         }
       }
+      lane_sync();
     }
 
     if (have_inlines) ProfScope("dump INLINE_ORIGIN records") {
@@ -2188,6 +2554,13 @@ rb_emit_breakpad(Arena       *arena,
 
     *out_blobs = p2b_shared->dump;
   }
+
+#if OS_WINDOWS
+  if (lane_idx() == 0 && p2b_shared->case_cache != 0) {
+    rb_path_case_cache_release((RB_PathCaseCache *)p2b_shared->case_cache);
+    p2b_shared->case_cache = 0;
+  }
+#endif
 
   scratch_end(scratch);
   return module_valid != 0;
@@ -2574,12 +2947,22 @@ rb_thread_entry_point(void *p)
       goto exit;
     }
 
-    B32     breakpad_subset           = output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_Stripped;
-    String8 breakpad_strip_prefix     = cmd_line_string(cmdline, s("breakpad_strip_path_prefix"));
-    String8 breakpad_module_name      = cmd_line_string(cmdline, s("breakpad_module_name"));
-    B32     breakpad_multiple_symbols = cmd_line_has_flag(cmdline, s("breakpad_multiple_symbols"));
-    B32     breakpad_inlines           = cmd_line_has_flag(cmdline, s("breakpad_inlines"));
+    B32          breakpad_subset           = output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_Stripped;
+    String8      breakpad_strip_prefix     = cmd_line_string(cmdline, s("breakpad_strip_path_prefix"));
+    String8      breakpad_module_name      = cmd_line_string(cmdline, s("breakpad_module_name"));
+    B32          breakpad_multiple_symbols = cmd_line_has_flag(cmdline, s("breakpad_multiple_symbols"));
+    B32          breakpad_inlines          = cmd_line_has_flag(cmdline, s("breakpad_inlines"));
+    B32          breakpad_fix_path_case    = cmd_line_has_flag(cmdline, s("breakpad_fix_path_case"));
+    String8Array breakpad_remap_from       = {0};
+    String8Array breakpad_remap_to         = {0};
     if (output_kind == RB_OutputKind_Breakpad) {
+      String8 remap_error = {0};
+      if ( ! rb_parse_breakpad_path_remaps(arena, cmdline, &breakpad_remap_from, &breakpad_remap_to, &remap_error)) {
+        if (lane_idx() == 0) {
+          log_user_errorf("%S\n", remap_error);
+        }
+        goto exit;
+      }
       if (cmd_line_has_flag(cmdline, s("breakpad_strip_path_prefix")) && breakpad_strip_prefix.size == 0) {
         if (lane_idx() == 0) {
           log_user_errorf("--breakpad_strip_path_prefix requires a nonempty directory prefix.\n");
@@ -3032,7 +3415,7 @@ rb_thread_entry_point(void *p)
     } break;
 
     case RB_OutputKind_Breakpad: {
-      if ( ! rb_emit_breakpad(arena, flat_rdi, selected.exe, selected.dbg, breakpad_module_name, breakpad_strip_prefix, breakpad_multiple_symbols, breakpad_inlines, &output_blobs)) {
+      if ( ! rb_emit_breakpad(arena, flat_rdi, selected.exe, selected.dbg, breakpad_module_name, breakpad_remap_from, breakpad_remap_to, breakpad_fix_path_case, breakpad_strip_prefix, breakpad_multiple_symbols, breakpad_inlines, &output_blobs)) {
         goto exit;
       }
     } break;
