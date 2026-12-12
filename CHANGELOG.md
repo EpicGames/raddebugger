@@ -1,3 +1,85 @@
+# v0.9.30-alpha
+
+## Linker Changes
+- Implemented librarian mode (`/LIB`), including static archive creation,
+  merging, in-place repacking, `/DEF`/`/EXPORT`/`/NAME` and `.exp` generation,
+  and tool inference from the executable name.
+- Integrated compressed object support (`radcobj` / Oodle2) with cached
+  CodeView leaf offsets, type-source bitmaps, `.debug$S` subsection metadata,
+  uncompressed `.debug$H` segments, and parallel teardown.
+- Major memory and performance optimizations:
+  - Switched all inputs to read-only file mappings and built PDB modules from
+    read-only inputs without copy-on-write mutation.
+  - Separated PDB type indexing and stream finalization, reclaimed type-merge
+    and scratch memory before PDB finalization, batched PDB module sizing and
+    writing, merged GSI construction into module/string-table building, and
+    grouped TPI/IPI stream stages for better data locality.
+  - Reduced peak memory via conservative type hash table sizing, placeholder
+    carving, per-segment unmap mutexes, and improved work distribution.
+- Improved PDB and Live++ compatibility:
+  - Emitted per-import-library synthetic PDB modules with import library paths
+    and DBI section contributions, and hid internal patch-up symbols via
+    `/RAD_PRIVATE_SYMBOL`.
+  - Emitted `S_COFFGROUP` symbols in the `* Linker *` PDB module and fixed
+    excluding `* Linker *` from the PDB.
+  - Emitted common block records in the DBI section contributions map.
+  - Added `S_INLINESITE2` and `ChangeCodeOffsetBase` (`S_SEPCODE`) support.
+- Added Windows long path name handling and COFF large section name offset
+  support.
+- Hardened COFF archive, relocation, and CodeView `.debug$S`/type-leaf parsing
+  against corrupted inputs, out-of-bounds indices, and illegal relocations, and
+  improved conflicting export detection.
+- Fixed `/RAD_REMOVE_SECTION` flag propagation for non-debug sections (such as
+  `.gfids` with relocations), early load-config symbol detection, section
+  symlinks replaced by common symbols, empty `/EXPORT` null dereference,
+  `/RAD_LOG` value lists, and inverse flag parsing.
+
+## Binary Utility Changes
+- Improved DWARF and PDB -> RDI conversion:
+  - Fixed DWARF `.debug_rnglists` offset table parsing, pre-DWARF-4
+    `max_ops_per_inst` handling, DWARF v2 `DW_FORM_ref_addr` parsing,
+    `DW_FORM_addrx` handling, compilation unit file tracking, line-zero
+    handling, and linker tombstone/invalid range filtering.
+  - Added support for collecting attributes via `DW_AT_abstract_origin` and
+    `DW_AT_specification`, and fixed image base detection heuristics.
+  - Added `ChangeCodeOffsetBase` (`S_SEPCODE`) handling for MSVC PGO binaries,
+    preserved relative source file paths in CodeView -> RDI conversion, and
+    fixed forward-reference resolution in CodeView type hashing.
+  - Added Zstd decompression and byte-shuffled delta-encoded address support in
+    the RDI parser/maker, and improved conversion memory usage and
+    multithreaded work distribution.
+- Added macOS / Mach-O support (x64 and ARM64):
+  - Added a Mach-O layer and wired DWARF conversion for Mach-O binaries,
+    automatic `.dSYM` bundle discovery, and in-memory `.dSYM.zip` (ZIP/ZIP64
+    Stored and Deflate) extraction.
+  - Added `--arch:<name>` to select a slice from fat/universal Mach-O binaries
+    (defaulting to the host architecture) and validate architectures across
+    inputs.
+- Added `--stripped` mode to produce stripped RDI files suitable for callstack
+  symbolization (top-level scopes only, without linkage names).
+- Added `--compress-zstd[:LEVEL]` for Zstd-compressed RDI output, along with
+  byte-shuffled delta compression for address tables.
+- Added `--force` to skip executable and debug file identity matching (PE/PDB
+  GUID/age, ELF Build ID, Mach-O UUID).
+- Major Breakpad export improvements (`--breakpad`):
+  - Added `--breakpad_inlines` to emit `INLINE_ORIGIN` and `INLINE` records and
+    expand line spans to innermost inlined lines.
+  - Added `PUBLIC` record emission and `--breakpad_multiple_symbols` to emit
+    the `m` marker for aliased public symbols.
+  - Added path handling options: `--breakpad_remap_path:<from>=<to>`,
+    `--breakpad_fix_path_case` (Windows), `--breakpad_strip_path_prefix:<path>`,
+    and `--breakpad_module_name:<name>`.
+  - Emitted ELF Build IDs (with fallback when absent), appended PDB age to
+    `MODULE` headers, fixed ELF ARM64 output, matched conventional zero-based
+    `FILE` IDs, emitted only referenced files, emitted a `FUNC` record per
+    discontiguous address range, and fell back to linkage names when main names
+    are missing.
+  - Significantly improved Breakpad generation speed and memory usage via
+    DWARF subset filtering, parallel name deduplication, parallel `PUBLIC` and
+    `INLINE_ORIGIN` generation, direct buffer formatting, SIMD hex-to-string
+    conversion (x64/NEON), faster inflate (`sinfl` update), larger write
+    buffers, and early release of loose conversion objects.
+
 # v0.9.29-alpha
 
 ## Debugger Changes
