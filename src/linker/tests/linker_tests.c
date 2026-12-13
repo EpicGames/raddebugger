@@ -9356,31 +9356,32 @@ TEST(determ_test)
   String8 test_path = t_make_file_path(arena, str8_lit("test.obj"));
   String8 lib_path = str8_chop_last_slash(t_linker_path());
 
-  // single-threaded link
-  t_invoke_linkerf("\"%S\" /libpath:\"%S\" /debug:full /rad_time_stamp:0 /rad_workers:1 /pdbaltpath:main.pdb /rad_log:-all /rad_ignore:74 /out:main.exe", test_path, lib_path);
-  T_Ok(g_last_exit_code == 0);
-
-  // read b
-  String8 main_exe = t_read_file(arena, str8_lit("main.exe"));
-  String8 main_pdb = t_read_file(arena, str8_lit("main.pdb"));
-
   // multi-threaded links
   ProcessList linkers = {0};
   for EachIndex(i, run_count) {
-    String8 out_path = t_make_file_path(arena, str8f(arena, "%llu.exe", i));
     // TODO: use an argument list: launch_cmd_line splits on spaces without parsing
     // quotes. Match the baseline link's working directory as well
+
+    T_Ok(t_make_dir(str8f(arena, "%d", i)));
+
     ProcessLaunchParams params = {0};
-    params.path = g_wdir;
+    params.path        = str8f(arena, "%S/%d", g_wdir, i);
     params.inherit_env = 1;
     str8_list_push(arena, &params.cmd_line, t_linker_path());
     str8_list_push(arena, &params.cmd_line, test_path);
     str8_list_pushf(arena, &params.cmd_line, "/libpath:%S", lib_path);
-    char *args[] = { "/debug:full", "/rad_time_stamp:0", "/rad_imagealtpath:main.exe", "/pdbaltpath:main.pdb", "/rad_log:-all", "/rad_ignore:74" };
-    for EachElement(arg_idx, args) {
-      str8_list_push(arena, &params.cmd_line, str8_cstring(args[arg_idx]));
-    }
-    str8_list_pushf(arena, &params.cmd_line, "/out:%S", out_path);
+    str8_list_pushf(arena, &params.cmd_line, "/debug:full");
+    str8_list_pushf(arena, &params.cmd_line, "/brepro");
+    str8_list_pushf(arena, &params.cmd_line, "/rad_log:-all");
+    str8_list_pushf(arena, &params.cmd_line, "/rad_ignore:74");
+    str8_list_pushf(arena, &params.cmd_line, "/pdbaltpath:main.pdb");
+    str8_list_pushf(arena, &params.cmd_line, "/rad_imagealtpath:main.exe");
+    str8_list_pushf(arena, &params.cmd_line, "/rad_cwdaltpath:%S", t_make_file_path(arena, s("")));
+    str8_list_pushf(arena, &params.cmd_line, "/out:main.exe");
+
+    // link base EXE and PDB with single other links must match against it
+    if (i == 0) { str8_list_pushf(arena, &params.env, "RADLINK_WORKER_COUNT=1"); }
+
     Process process_handle = process_launch(&params);
     T_Ok(!process_match(process_zero(), process_handle));
     process_list_push(arena, &linkers, process_handle);
@@ -9393,14 +9394,42 @@ TEST(determ_test)
     T_Ok(exit_code == 0);
   }
 
-  for EachIndex(i, run_count) {
+  String8 main_exe_name = s("0/main.exe");
+  String8 main_pdb_name = s("0/main.pdb");
+  String8 main_exe_path = t_make_file_path(arena, main_exe_name);
+  String8 main_pdb_path = t_make_file_path(arena, main_pdb_name);
+  String8 main_exe      = data_from_file_path(arena, main_exe_path);
+  String8 main_pdb      = data_from_file_path(arena, main_pdb_path);
+
+  T_Ok(run_count > 1);
+  for (U64 i = 1; i < run_count; ++i) {
     Temp temp = temp_begin(arena);
-    String8 exe = t_read_file(temp.arena, str8f(temp.arena, "%llu.exe", i));
-    String8 pdb = t_read_file(temp.arena, str8f(temp.arena, "%llu.pdb", i));
-    T_Ok(exe.size);
-    T_Ok(pdb.size);
-    T_Ok(str8_match(main_exe, exe, 0));
-    T_Ok(str8_match(main_pdb, pdb, 0));
+
+    String8 exe_name = str8f(temp.arena, "%d/main.exe", i);
+    String8 pdb_name = str8f(temp.arena, "%d/main.pdb", i);
+    String8 exe_path = t_make_file_path(temp.arena, exe_name);
+    String8 pdb_path = t_make_file_path(temp.arena, pdb_name);
+    String8 exe      = data_from_file_path(temp.arena, exe_path);
+    String8 pdb      = data_from_file_path(temp.arena, pdb_path);
+
+    if (exe.size == 0) {
+      t_errorf("Linker produced a zero-sied EXE file for %S\n", exe_path);
+      T_Ok(0);
+    }
+    if ( ! str8_match(main_exe, exe, 0)) {
+      t_errorf("EXE mismatch detected:\n%S\n%S\n", main_exe_path, exe_path);
+      T_Ok(0);
+    }
+
+    if (pdb.size == 0) {
+      t_errorf("Linker produced a zero-sized PDB for %S\n", pdb_path);
+      T_Ok(0);
+    }
+    if ( ! str8_match(main_pdb, pdb, 0)) {
+      t_errorf("PDB mismatch detected:\n%S\n%S\n", main_pdb_path, pdb_path);
+      T_Ok(0);
+    }
+
     temp_end(temp);
   }
 }
@@ -11144,7 +11173,7 @@ TEST(overflow_export_ordinals)
   T_COFF_DefSymbol *symbols = push_array(arena, T_COFF_DefSymbol, export_count + 1);
   for EachIndex(i, export_count) {
     String8 name = str8f(arena, "foo_%llu", i);
-    symbols[i] = (T_COFF_DefSymbol)T_COFF_DefSymbol_Extern(name.str, "text", 0);
+    symbols[i] = (T_COFF_DefSymbol)T_COFF_DefSymbol_Extern((char*)name.str, "text", 0);
   }
 
   T_Ok(t_write_file(str8_lit("test.obj"), t_coff_from_def_obj(arena,

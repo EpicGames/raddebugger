@@ -126,6 +126,7 @@ typedef enum
   LNK_CmdSwitch_Rad_BuildImpLib,
   LNK_CmdSwitch_Rad_BuildInfo,
   LNK_CmdSwitch_Rad_CheckUnusedDelayLoadDll,
+  LNK_CmdSwitch_Rad_CwdAltPath,
   LNK_CmdSwitch_Rad_DataDirCount,
   LNK_CmdSwitch_Rad_Debug,
   LNK_CmdSwitch_Rad_DebugAltPath,
@@ -394,6 +395,7 @@ typedef struct LNK_Config
   LNK_ManifestOpt             manifest_opt;
   String8                     out_path;
   String8                     image_alt_path;
+  String8                     cwd_alt_path;
   String8                     imp_lib_name;
   String8                     raw_cmd_line;
   LNK_CmdLine                 cmd_line;
@@ -640,6 +642,7 @@ internal LNK_MergeDirectiveNode * lnk_merge_directive_list_push(Arena *arena, LN
 
 internal String8 lnk_get_image_name               (LNK_Config *config);
 internal String8 lnk_get_pdb_name                 (LNK_Config *config);
+internal String8 lnk_get_cwd_name                 (LNK_Config *config);
 internal U64     lnk_get_default_function_pad_min (COFF_MachineType machine);
 internal U64     lnk_get_base_addr                (LNK_Config *config);
 internal Version lnk_get_default_subsystem_version(PE_WindowsSubsystem subsystem, COFF_MachineType machine);

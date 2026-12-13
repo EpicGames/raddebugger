@@ -82,6 +82,7 @@ global LNK_CmdSwitch g_switch_map[] =
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_BuildInfo,                    0, LNK_CmdValueKind_Null,   "RAD_BUILD_INFO",                       "",                     "Print build info and exit."                                                       },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_BuildImpLib,                  0, LNK_CmdValueKind_Scalar, "RAD_BUILD_IMPLIB",                     "[:NO]",                "Build import library."                                                            },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_CheckUnusedDelayLoadDll,      0, LNK_CmdValueKind_Scalar, "RAD_CHECK_UNUSED_DELAY_LOAD_DLL",      "[:NO]",                "Check for unused delay load dlls."                                                },
+  { LNK_Tool_Linker, LNK_CmdSwitch_Rad_CwdAltPath,                   0, LNK_CmdValueKind_Scalar, "RAD_CWDALTPATH",                       ":PATH",                "Alternative path for the current work directory."                                 },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_DataDirCount,                 0, LNK_CmdValueKind_Scalar, "RAD_DATA_DIR_COUNT",                   ":#",                   "Internal default for PE optional header data directory count."                    },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_MapLinesForUnresolvedSymbols, 0, LNK_CmdValueKind_Scalar, "RAD_MAP_LINES_FOR_UNRESOLVED_SYMBOLS", "[:NO]",                "Use debug info to print source file location for unresolved symbol"               },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_Debug,                        0, LNK_CmdValueKind_Scalar, "RAD_DEBUG",                            "[:NO]",                "Emit RAD debug info file."                                                        },
@@ -892,6 +893,12 @@ lnk_get_pdb_name(LNK_Config *config)
   String8 pdb_path = config->pdb_alt_path.size ? config->pdb_alt_path : config->pdb_name;
   String8 pdb_name = str8_skip_last_slash(pdb_path);
   return pdb_name;
+}
+
+internal String8
+lnk_get_cwd_name(LNK_Config *config)
+{
+  return config->cwd_alt_path.size ? config->cwd_alt_path : g_io_work_dir;
 }
 
 internal U64
@@ -2040,6 +2047,10 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
     lnk_cmd_switch_set_flag_64(obj, cmd_switch, value, &config->flags, LNK_ConfigFlag_CheckUnusedDelayLoadDll);
   } break;
 
+  case LNK_CmdSwitch_Rad_CwdAltPath: {
+    lnk_cmd_switch_parse_string_copy(config->arena, obj, cmd_switch, value, &config->cwd_alt_path);
+  } break;
+
   case LNK_CmdSwitch_Rad_DataDirCount: {
     U64 data_dir_count = 0;
     if (lnk_cmd_switch_parse_u64(obj, cmd_switch, value, &data_dir_count, LNK_ParseU64Flag_CheckUnder32bit)) {
@@ -2805,7 +2816,7 @@ lnk_apply_def_file_to_config(LNK_Config *config, String8 path, LNK_Obj *obj)
 }
 
 internal LNK_CmdLine
-lnk_make_default_cmd_line(Arena *arena, LNK_CmdLine user_cmd_line, LNK_Tool tool)
+lnk_make_default_cmd_line(Arena *arena, LNK_CmdLine user_cmd_line, LNK_Tool tool, HashMap env_vars)
 {
   Temp scratch = scratch_begin(&arena, 1);
 
@@ -2840,7 +2851,15 @@ lnk_make_default_cmd_line(Arena *arena, LNK_CmdLine user_cmd_line, LNK_Tool tool
   //
   // Common Default Options
   //
-  DefOpt("/RAD_WORKERS:%u", get_system_info()->logical_processor_count);
+
+  LNK_EnvVar *worker_count_var = lnk_env_var_from_mapf(&env_vars, "RADLINK_WORKER_COUNT");
+  U64 worker_count;
+  if (worker_count_var) {
+    worker_count = Max(1, u64_from_str8(worker_count_var->raw_value, 10));
+  } else {
+    worker_count = get_system_info()->logical_processor_count;
+  }
+  DefOpt("/RAD_WORKERS:%u", worker_count);
 #if BUILD_DEBUG
   DefOpt("/RAD_LOG:debug");
   DefOpt("/RAD_LOG:io_write");
@@ -2982,7 +3001,7 @@ lnk_config_apply_cmd_line(LNK_Config *config, String8 exe_name, LNK_CmdLine inpu
 
   HashMap     env_vars      = lnk_env_vars_from_process_info(scratch.arena, get_process_info(), LNK_EnvVarRule_Batch);
   LNK_CmdLine user_cmd_line = input_cmd_line;
-  LNK_CmdLine cmd_line      = lnk_make_default_cmd_line(scratch.arena, user_cmd_line, config->tool);
+  LNK_CmdLine cmd_line      = lnk_make_default_cmd_line(scratch.arena, user_cmd_line, config->tool, env_vars);
   lnk_cmd_line_concat_in_place(&cmd_line, &user_cmd_line);
 
   config->force = lnk_cmd_line_has_switch(cmd_line, LNK_CmdSwitch_Force);
