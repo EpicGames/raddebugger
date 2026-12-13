@@ -463,6 +463,22 @@ C_LINKAGE void __asan_unpoison_memory_region(void const volatile *addr, size_t s
 #define TryRead(func__, cursor__, label__) do { U64 size__ = (func__); if (size__ == 0) { goto label__; } cursor__ += size__; } while (0)
 #define TryReadBreak(func__, cursor__)     { U64 size__ = (func__); if (size__ == 0) { break; } cursor__ += size__; }
 
+// variadic for each
+#define VA_EXPAND(...) __VA_ARGS__
+#define VA_FOREACH_1(F, X) F(X)
+#define VA_FOREACH_2(F, X, ...) F(X) VA_EXPAND(VA_FOREACH_1(F, __VA_ARGS__))
+#define VA_FOREACH_3(F, X, ...) F(X) VA_EXPAND(VA_FOREACH_2(F, __VA_ARGS__))
+#define VA_FOREACH_4(F, X, ...) F(X) VA_EXPAND(VA_FOREACH_3(F, __VA_ARGS__))
+#define VA_FOREACH_5(F, X, ...) F(X) VA_EXPAND(VA_FOREACH_4(F, __VA_ARGS__))
+#define VA_FOREACH_6(F, X, ...) F(X) VA_EXPAND(VA_FOREACH_5(F, __VA_ARGS__))
+#define VA_FOREACH_7(F, X, ...) F(X) VA_EXPAND(VA_FOREACH_6(F, __VA_ARGS__))
+#define VA_FOREACH_8(F, X, ...) F(X) VA_EXPAND(VA_FOREACH_7(F, __VA_ARGS__))
+#define VA_COUNT_(A,B,C,D,E,F,G,H,N,...) N
+#define VA_COUNT(...) VA_EXPAND(VA_COUNT_(__VA_ARGS__,8,7,6,5,4,3,2,1,0))
+#define VA_JOIN_(A,B) A##B
+#define VA_JOIN(A,B) VA_JOIN_(A,B)
+#define VA_FOREACH(F, ...) VA_EXPAND(VA_JOIN(VA_FOREACH_, VA_COUNT(__VA_ARGS__))(F, __VA_ARGS__))
+
 ////////////////////////////////
 //~ rjf: Base Types
 
