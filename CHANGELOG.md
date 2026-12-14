@@ -1,5 +1,46 @@
 # v0.9.30-alpha
 
+## Debugger Changes
+- Introduced "hidden UI mode", a way to run the debugger without any visible
+  UI. In this mode, commands can still be issued over IPC, and the debugger
+  will still maintain window/panel state, so that if UI visibility is enabled,
+  it will open as expected. The debugger can be launched in this mode by
+  passing the `--hide_ui` flag on the command line. This mode can also be
+  dynamically toggled with the `Hide UI` / `Show UI` commands (on IPC these
+  will be referred to as `hide_ui` and `show_ui`).
+- Added "panel zooms", with the `Zoom Panel`, `Unzoom Panel`, and
+  `Toggle Panel Zoom` commands. These promote a panel or panel subtree to
+  occupy the full space in a window, without destructively modifying the entire
+  panel layout. When a panel is "unzoomed", it will return to its original
+  position, and the other panels will reappear. This is useful if you need a
+  small interface to be temporarily larger, without wanting to mess with your
+  whole layout.
+- Improved some debugger behavior with ambiguous global debug symbol identifier
+  resolution; the debugger will now always prefer resolving global variables
+  before types across all modules (rather than just the preferred module).
+- Added settings to enable or disable breaking on specific signal codes on
+  Linux.
+- Adjusted the default signal filtering settings to match defaults used in
+  other debuggers.
+- Improved performance and reliability on large callstack unwinding.
+- Improved IPC robustness by explicitly framing packets, such that a sender can
+  know when it has received a full debugger response.
+- Added very early preliminary support for remote debugging via
+  `raddbg_server`, and multiserver debugging (e.g. debugging a local process
+  and a remotely controlled process at the same time). A lot of work is still
+  needed to make this a smooth experience, but the basics are functional, and a
+  huge pass was done over the debug engine to pave the way for this feature.
+- Fixed some incorrect behavior with signal filtering on Linux.
+- Fixed incorrect .debug_rnglists parsing.
+- Fixed incorrect pre-DWARF4 line table parsing.
+- Fixed incorrect source file path generation in the DWARF converter, which was
+  causing some cases of missing source & line info.
+- Fixed missing refresh rate querying on Linux.
+- Fixed dump file debugging not waiting on versioned DLL downloads before
+  loading.
+- Fixed dump file debugging reporting incorrect source file paths.
+- Fixed other many crashes and small bugs on Linux.
+
 ## Linker Changes
 - Implemented librarian mode (`/LIB`), including static archive creation,
   merging, in-place repacking, `/DEF`/`/EXPORT`/`/NAME` and `.exp` generation,
