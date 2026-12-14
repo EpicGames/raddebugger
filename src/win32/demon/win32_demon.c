@@ -2941,6 +2941,14 @@ dmn_ctrl_run(Arena *arena, DMN_CtrlCtx *ctx, DMN_RunCtrls *ctrls)
         }
         
         ////////////////////////
+        //- rjf: loop again if we did not generate any usable events.
+        //
+        if(!keep_going && events.count == 0 && debug_strings.total_size == 0)
+        {
+          keep_going = 1;
+        }
+        
+        ////////////////////////
         //- rjf: exit loop after a little while, so we keep pumping e.g. debug strings
         //
         if(now_time_us() >= begin_time+100000 && debug_strings.total_size != 0)
