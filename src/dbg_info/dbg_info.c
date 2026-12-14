@@ -879,6 +879,7 @@ di_async_tick(void)
           str8_list_push(scratch.arena, &params.cmd_line, get_process_info()->binary_file_path);
           str8_list_pushf(scratch.arena, &params.cmd_line, "--bin");
           str8_list_pushf(scratch.arena, &params.cmd_line, "--quiet");
+          str8_list_pushf(scratch.arena, &params.cmd_line, "--no_abort_on_failure");
           if(should_compress)
           {
             str8_list_pushf(scratch.arena, &params.cmd_line, "--compress");

@@ -64,26 +64,26 @@ rb_help(void)
   fprintf(stderr, "    --force          Skips executable and debug file identity matching (PE/PDB\n");
   fprintf(stderr, "                     GUID/age, ELF build ID, and Mach-O UUID).\n");
   fprintf(stderr, "    --verbose        Outputs all log information collected during execution.\n");
-
+  
   fprintf(stderr, "\n");
   fprintf(stderr, "  There are also operation-specific arguments. To see them, run this binary with\n");
   fprintf(stderr, "  the operation selected, with no additional inputs (e.g. `radbin --rdi`).\n");
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("Usage Examples"));
-
+  
   fprintf(stderr, "  radbin --rdi program.exe\n");
   fprintf(stderr, "  Find the debug info for `program.exe`, if any, and converts it to RDI.\n");
   fprintf(stderr, "\n");
-
+  
   fprintf(stderr, "  radbin program.pdb --out:program.rdi\n");
   fprintf(stderr, "  Converts `program.pdb` to RDI, and stores it in `program.rdi`.\n");
   fprintf(stderr, "\n");
-
+  
   fprintf(stderr, "  radbin --dump program.rdi\n");
   fprintf(stderr, "  Outputs the textual dump of the debug information stored in `program.rdi`.\n");
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("Description"));
   fprintf(stderr, "  This utility provides a number of operations relating to executable image and\n");
   fprintf(stderr, "  debug information formats. It can convert debug information to the RAD Debug\n");
@@ -106,7 +106,7 @@ rb_converter_help(void)
   fprintf(stderr, "                                     information should not be generated. See below\n");
   fprintf(stderr, "                                     for a list of valid debug info subset names.\n");
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("RAD Debug Info Subset Names"));
 #define X(name, name_lower) fprintf(stderr, "  - " #name_lower "\n");
 #define Y(name, name_lower) X(name, name_lower)
@@ -141,7 +141,7 @@ rb_breakpad_help(void)
   fprintf(stderr, "    --breakpad_inlines\n");
   fprintf(stderr, "                     Emit INLINE_ORIGIN and INLINE records and expand line spans to innermost inlined lines.\n");
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("Description"));
   fprintf(stderr, "  All input files specified on the command line will be dumped. The following\n");
   fprintf(stderr, "  formats are currently supported: PE, COFF, RDI, ELF, and x64/ARM64 Mach-O.\n");
@@ -160,11 +160,11 @@ rb_stripped_help(void)
   fprintf(stderr, "    --compress-zstd[:LEVEL]  Uses Zstd (default level 9); overrides --compress.\n");
   fprintf(stderr, "                             Negative levels favor speed; 0 selects Zstd's default (3).\n");
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("Usage Examples"));
   fprintf(stderr, "  radbin --stripped program.pdb --out:program.stripped.rdi\n");
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("Description"));
   fprintf(stderr, "  Converts native debug information to a stripped version of RDI,\n");
   fprintf(stderr, "  that can be used to symbolize callstacks.\n");
@@ -191,19 +191,19 @@ rb_dump_help(void)
   fprintf(stderr, "                                     subset names.\n");
   fprintf(stderr, "    --verbose                        Dump more format details.\n");
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("RDI Sections"));
 #define X(name, name_lower, title) fprintf(stderr, "  - " #name_lower "\n");
   RDI_DumpSubset_XList
 #undef X
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("DWARF Sections"));
 #define X(_N, _L, ...) if (DW_SectionKind_##_N != DW_SectionKind_Null) { fprintf(stderr, "  - " _L "\n"); }
   DW_SectionKind_XList
 #undef X
   fprintf(stderr, "\n");
-
+  
   rb_print_help_divider(s("Description"));
   fprintf(stderr, "  All input files specified on the command line will be dumped. Currently, only\n");
   fprintf(stderr, "  RDI files are supported.\n");
@@ -223,15 +223,15 @@ rb_print_help(RB_OutputKind output_kind)
     fprintf(stderr, "  To see top-level options for radbin, run the binary with no arguments.\n\n");
   }
   scratch_end(scratch);
-
+  
   switch (output_kind) {
-  default:
-  case RB_OutputKind_Null:      { rb_help();           } break;
-  case RB_OutputKind_RDI:       { rb_converter_help(); } break;
-  case RB_OutputKind_Dump:      { rb_dump_help();      } break;
-  case RB_OutputKind_Breakpad:  { rb_breakpad_help();  } break;
-  case RB_OutputKind_Stripped:  { rb_stripped_help();  } break;
-  case RB_OutputKind_VOff2Line: { rb_voff2line_help(); } break;
+    default:
+    case RB_OutputKind_Null:      { rb_help();           } break;
+    case RB_OutputKind_RDI:       { rb_converter_help(); } break;
+    case RB_OutputKind_Dump:      { rb_dump_help();      } break;
+    case RB_OutputKind_Breakpad:  { rb_breakpad_help();  } break;
+    case RB_OutputKind_Stripped:  { rb_stripped_help();  } break;
+    case RB_OutputKind_VOff2Line: { rb_voff2line_help(); } break;
   }
 }
 
@@ -247,7 +247,7 @@ rb_find_dwarf_input_in_dsym_zip(ZIP_Archive *zip, String8 *error)
     if (str8_match(str8_prefix(name, 9), s("__MACOSX/"), 0) || str8_find_needle(name, 0, s("/__MACOSX/"), 0) < name.size) {
       continue;
     }
-
+    
     U64     marker = str8_find_needle(name, 0, bundle_marker, 0);
     String8 leaf   = {0};
     if (marker < name.size) {
@@ -257,29 +257,29 @@ rb_find_dwarf_input_in_dsym_zip(ZIP_Archive *zip, String8 *error)
     else if (str8_match(str8_prefix(name, contents_marker.size), contents_marker, 0)) {
       leaf = str8_skip(name, contents_marker.size);
     }
-
+    
     // no matching DWARF directory, or the entry names the directory itself
     if (leaf.size == 0) { continue; }
-
+    
     // DWARF image must be a direct child, not a subdirectory or nested file
     if (str8_find_needle(leaf, 0, s("/"), StringMatchFlag_SlashInsensitive) < leaf.size) { continue; }
-
+    
     // AppleDouble entries contain resource forks/metadata, not the image bytes
     if (str8_match(str8_prefix(leaf, 2), s("._"), 0)) {
       continue;
     }
-
+    
     // finder may include its directory-view metadata in the archive
     if (str8_match(leaf, s(".DS_Store"), 0)) {
       continue;
     }
-
+    
     // current-directory component does not identify a DWARF file
     if (str8_match(leaf, s("."), 0)) { continue; }
-
+    
     // parent-directory component does not identify a DWARF file either
     if (str8_match(leaf, s(".."), 0)) { continue; }
-
+    
     for EachIndex(ch, leaf.size) {
       if (leaf.str[ch] < 0x20 || leaf.str[ch] == 0x7f) {
         *error = s("Invalid DWARF member filename in dSYM ZIP");
@@ -287,20 +287,20 @@ rb_find_dwarf_input_in_dsym_zip(ZIP_Archive *zip, String8 *error)
         goto done;
       }
     }
-
+    
     if (result != 0) {
       *error = s("Multiple DWARF files in dSYM ZIP; provide one dSYM per input");
       result = 0;
       goto done;
     }
-
+    
     result = entry;
   }
-
+  
   if (result == 0) {
     *error = s("No DWARF file found in dSYM ZIP");
   }
-
+  
   done:;
   return result;
 }
@@ -353,7 +353,7 @@ rb_parse_breakpad_path_remaps(Arena *arena, CmdLine *cmdline, String8Array *from
   String8List to_list   = {0};
   B32 ok = 1;
   B32 after_passthrough = 0;
-
+  
   for (U64 arg_idx = 1; arg_idx < cmdline->argc; arg_idx += 1) {
     String8 raw = str8_cstring(cmdline->argv[arg_idx]);
     if (after_passthrough) {
@@ -363,7 +363,7 @@ rb_parse_breakpad_path_remaps(Arena *arena, CmdLine *cmdline, String8Array *from
       after_passthrough = 1;
       continue;
     }
-
+    
     String8 opt = raw;
     if (str8_match(str8_prefix(opt, 2), s("--"), 0)) {
       opt = str8_skip(opt, 2);
@@ -374,7 +374,7 @@ rb_parse_breakpad_path_remaps(Arena *arena, CmdLine *cmdline, String8Array *from
     } else {
       continue;
     }
-
+    
     U64 colon_pos = str8_find_needle(opt, 0, s(":"), 0);
     U64 eq_pos    = str8_find_needle(opt, 0, s("="), 0);
     U64 sep_pos   = Min(colon_pos, eq_pos);
@@ -412,7 +412,7 @@ rb_parse_breakpad_path_remaps(Arena *arena, CmdLine *cmdline, String8Array *from
       break;
     }
   }
-
+  
   if (ok && from_list.node_count != 0) {
     String8Array from_arr = str8_array_from_list(arena, &from_list);
     String8Array to_arr   = str8_array_from_list(arena, &to_list);
@@ -432,7 +432,7 @@ rb_parse_breakpad_path_remaps(Arena *arena, CmdLine *cmdline, String8Array *from
     *from_out = from_arr;
     *to_out   = to_arr;
   }
-
+  
   scratch_end(scratch);
   return ok;
 }
@@ -493,7 +493,7 @@ rb_path_case_lookup_child(Arena *arena, RB_PathCaseCache *cache, String8 dir_pat
   String8 lower_name = lower_from_str8(scratch.arena, child_name);
   U64 dir_hash       = u64_hash_from_str8(lower_dir);
   U64 dir_slot       = dir_hash % cache->dir_slots_count;
-
+  
   RB_DirCaseNode *dir_node = 0;
   RWMutexScope(cache->rw_mutex, 0) {
     for (RB_DirCaseNode *n = cache->dir_slots[dir_slot]; n != 0; n = n->next) {
@@ -503,7 +503,7 @@ rb_path_case_lookup_child(Arena *arena, RB_PathCaseCache *cache, String8 dir_pat
       }
     }
   }
-
+  
   if (dir_node == 0) {
     // Enumerate the directory outside the write lock, then commit once.
     String8List real_names = {0};
@@ -512,7 +512,7 @@ rb_path_case_lookup_child(Arena *arena, RB_PathCaseCache *cache, String8 dir_pat
       str8_list_push(scratch.arena, &real_names, info.name);
     }
     file_iter_end(iter);
-
+    
     RWMutexScope(cache->rw_mutex, 1) {
       for (RB_DirCaseNode *n = cache->dir_slots[dir_slot]; n != 0; n = n->next) {
         if (n->hash == dir_hash && str8_match(n->lower_dir, lower_dir, 0)) {
@@ -542,7 +542,7 @@ rb_path_case_lookup_child(Arena *arena, RB_PathCaseCache *cache, String8 dir_pat
       }
     }
   }
-
+  
   String8 result = {0};
   if (dir_node != 0 && dir_node->entry_slots_count != 0) {
     U64 name_hash = u64_hash_from_str8(lower_name);
@@ -554,7 +554,7 @@ rb_path_case_lookup_child(Arena *arena, RB_PathCaseCache *cache, String8 dir_pat
       }
     }
   }
-
+  
   scratch_end(scratch);
   return result;
 }
@@ -577,14 +577,14 @@ rb_fix_path_case_under_root(Arena *arena, RB_PathCaseCache *cache, String8 root_
   } else {
     return path;
   }
-
+  
   Temp scratch = scratch_begin(&arena, 1);
   String8 result = str8_copy(arena, path);
   // Copy root_prefix casing for the prefix portion so filesystem queries use its casing.
   if (root_prefix.size != 0) {
     MemoryCopy(result.str, root_prefix.str, root_prefix.size);
   }
-
+  
   U64 cursor = start_off;
   while (cursor < result.size) {
     U64 seg_start = cursor;
@@ -614,7 +614,7 @@ rb_fix_path_case_under_root(Arena *arena, RB_PathCaseCache *cache, String8 root_
       cursor += 1;
     }
   }
-
+  
   scratch_end(scratch);
   return result;
 }
@@ -630,7 +630,7 @@ rb_breakpad_file_path(Arena        *arena,
                       String8       path)
 {
   String8 result = path;
-
+  
   // 1. Remap virtual/build prefixes to local paths (longest matching prefix first).
   for EachIndex(i, remap_from.count) {
     String8 from = remap_from.v[i];
@@ -641,7 +641,7 @@ rb_breakpad_file_path(Arena        *arena,
       break;
     }
   }
-
+  
   // 2. Optionally resolve real on-disk casing (Windows only).
 #if OS_WINDOWS
   if (fix_path_case && case_cache != 0) {
@@ -652,13 +652,13 @@ rb_breakpad_file_path(Arena        *arena,
   (void)fix_path_case;
   (void)case_cache;
 #endif
-
+  
   // 3. Strip root prefix and normalize remaining slashes to '/'.
   if (strip_prefix.size != 0 && result.size > strip_prefix.size &&
       str8_match(str8_prefix(result, strip_prefix.size), strip_prefix, StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive)) {
     result = rb_forward_slashes_from_str8(arena, str8_skip(result, strip_prefix.size));
   }
-
+  
   return result;
 }
 
@@ -667,10 +667,10 @@ rb_breakpad_cpu_from_arch(Arch arch)
 {
   String8 result = {0};
   switch (arch) {
-  case Arch_x64:   result = s("x86_64"); break;
-  case Arch_x86:   result = s("x86");    break;
-  case Arch_arm64: result = s("arm64");  break;
-  default: break;
+    case Arch_x64:   result = s("x86_64"); break;
+    case Arch_x86:   result = s("x86");    break;
+    case Arch_arm64: result = s("arm64");  break;
+    default: break;
   }
   return result;
 }
@@ -699,13 +699,13 @@ rb_string_from_rdi_parse_status(RDI_ParseStatus status)
 {
   String8 result = s("unknown error");
   switch (status) {
-  case RDI_ParseStatus_Good:                       result = s("good");                         break;
-  case RDI_ParseStatus_HeaderDoesNotMatch:         result = s("header does not match");        break;
-  case RDI_ParseStatus_UnsupportedVersionNumber:   result = s("unsupported version");          break;
-  case RDI_ParseStatus_InvalidDataSecionLayout:    result = s("invalid data section layout");  break;
-  case RDI_ParseStatus_UnsupportedSectionEncoding: result = s("unsupported section encoding"); break;
-  case RDI_ParseStatus_DecompressionFailed:        result = s("section decompression failed"); break;
-  default: break;
+    case RDI_ParseStatus_Good:                       result = s("good");                         break;
+    case RDI_ParseStatus_HeaderDoesNotMatch:         result = s("header does not match");        break;
+    case RDI_ParseStatus_UnsupportedVersionNumber:   result = s("unsupported version");          break;
+    case RDI_ParseStatus_InvalidDataSecionLayout:    result = s("invalid data section layout");  break;
+    case RDI_ParseStatus_UnsupportedSectionEncoding: result = s("unsupported section encoding"); break;
+    case RDI_ParseStatus_DecompressionFailed:        result = s("section decompression failed"); break;
+    default: break;
   }
   return result;
 }
@@ -755,10 +755,10 @@ internal RB_InputImage
 rb_input_image_from_data(Arena *arena, RB_FileFormat format, String8 data, Arch arch_hint, B32 arch_hint_is_explicit)
 {
   Temp scratch = scratch_begin(&arena, 1);
-
+  
   RB_InputImage result        = {.data = data};
   Arch          required_arch = arch_hint_is_explicit ? arch_hint : Arch_Null;
-
+  
   if (format == RB_FileFormat_Macho) {
     B32         is_fat = data.size >= sizeof(U32) && macho_is_fat_magic(memory_read32(data.str));
     MACHO_Slice slice  = macho_slice_from_data(scratch.arena, data, is_fat ? arch_hint : required_arch);
@@ -767,39 +767,39 @@ rb_input_image_from_data(Arena *arena, RB_FileFormat format, String8 data, Arch 
     if (slice.valid) { result.data = slice.data; }
   } else if (arch_hint_is_explicit) {
     switch (format) {
-    case RB_FileFormat_PE: {
-      PE_BinInfo bin = pe_bin_info_from_data(scratch.arena, data);
-      result.arch = bin.arch;
-    } break;
-    case RB_FileFormat_ELF: {
-      ELF_Bin bin = elf_bin_from_data(scratch.arena, data);
-      result.arch = arch_from_elf_machine(bin.hdr.e_machine);
-    } break;
-    case RB_FileFormat_COFF_OBJ:
-    case RB_FileFormat_COFF_BigOBJ: {
-      COFF_FileHeaderInfo bin = coff_file_header_info_from_data(data);
-      result.arch = arch_from_coff_machine(bin.machine);
-    } break;
-    case RB_FileFormat_PDB: {
-      MSF_RawStreamTable *streams = msf_raw_stream_table_from_data(scratch.arena, data);
-      result.arch = rb_pdb_arch_from_stream_table(scratch.arena, data, streams);
-    } break;
-    case RB_FileFormat_RDI: {
-      RDI_Parsed      rdi    = {0};
-      RDI_ParseStatus status = rb_rdi_parse_and_decompress(scratch.arena, data, 1, &rdi);
-      if (status == RDI_ParseStatus_Good) {
-        RDI_TopLevelInfo *info = rdi_element_from_name_idx(&rdi, TopLevelInfo, 0);
-        result.arch = arch_from_rdi_arch(info->arch);
-      } else {
-        result.error = s("Cannot read RDI architecture");
-      }
-    } break;
-    default: {
-      result.error = s("Architecture selection is not supported for this input format");
-    } break;
+      case RB_FileFormat_PE: {
+        PE_BinInfo bin = pe_bin_info_from_data(scratch.arena, data);
+        result.arch = bin.arch;
+      } break;
+      case RB_FileFormat_ELF: {
+        ELF_Bin bin = elf_bin_from_data(scratch.arena, data);
+        result.arch = arch_from_elf_machine(bin.hdr.e_machine);
+      } break;
+      case RB_FileFormat_COFF_OBJ:
+      case RB_FileFormat_COFF_BigOBJ: {
+        COFF_FileHeaderInfo bin = coff_file_header_info_from_data(data);
+        result.arch = arch_from_coff_machine(bin.machine);
+      } break;
+      case RB_FileFormat_PDB: {
+        MSF_RawStreamTable *streams = msf_raw_stream_table_from_data(scratch.arena, data);
+        result.arch = rb_pdb_arch_from_stream_table(scratch.arena, data, streams);
+      } break;
+      case RB_FileFormat_RDI: {
+        RDI_Parsed      rdi    = {0};
+        RDI_ParseStatus status = rb_rdi_parse_and_decompress(scratch.arena, data, 1, &rdi);
+        if (status == RDI_ParseStatus_Good) {
+          RDI_TopLevelInfo *info = rdi_element_from_name_idx(&rdi, TopLevelInfo, 0);
+          result.arch = arch_from_rdi_arch(info->arch);
+        } else {
+          result.error = s("Cannot read RDI architecture");
+        }
+      } break;
+      default: {
+        result.error = s("Architecture selection is not supported for this input format");
+      } break;
     }
   }
-
+  
   if (result.error.size == 0 && required_arch != Arch_Null) {
     if (result.arch == Arch_Null) {
       result.error = s("Cannot determine the input architecture for --arch");
@@ -808,7 +808,7 @@ rb_input_image_from_data(Arena *arena, RB_FileFormat format, String8 data, Arch 
     }
   }
   result.valid = result.error.size == 0;
-
+  
   scratch_end(scratch);
   return result;
 }
@@ -844,7 +844,7 @@ rb_breakpad_elf_text_identifier(String8 data, ELF_Bin *bin, U8 identifier[16])
       (elf_class != ELF_Class_32 && elf_class != ELF_Class_64)) {
     goto done;
   }
-
+  
   U64 entry_size = elf_shdr_size_from_class(elf_class);
   if (data.size < elf_hdr_size_from_class(elf_class) ||
       bin->hdr.e_shentsize != entry_size || bin->hdr.e_shoff > data.size ||
@@ -852,7 +852,7 @@ rb_breakpad_elf_text_identifier(String8 data, ELF_Bin *bin, U8 identifier[16])
       bin->sh_name_range.min > bin->sh_name_range.max || bin->sh_name_range.max > data.size) {
     goto done;
   }
-
+  
   // use Breakpad's section preference and fold at most one page of code
   String8 names[] = {s(".text"), s("text")};
   for EachElement(name_idx, names) {
@@ -866,7 +866,7 @@ rb_breakpad_elf_text_identifier(String8 data, ELF_Bin *bin, U8 identifier[16])
           section->sh_offset > data.size || section->sh_size > data.size - section->sh_offset) {
         goto done;
       }
-
+      
       MemoryZero(identifier, 16);
       U64 size = Min(section->sh_size, 4096);
       for EachIndex(idx, size) {
@@ -876,7 +876,7 @@ rb_breakpad_elf_text_identifier(String8 data, ELF_Bin *bin, U8 identifier[16])
       goto done;
     }
   }
-
+  
   done:;
   return result;
 }
@@ -942,16 +942,16 @@ rb_breakpad_public_records(Arena      *arena,
 {
   String8List result  = {0};
   Temp        scratch = scratch_begin(&arena, 1);
-
+  
   if (exe == 0 || (exe->format != RB_FileFormat_ELF && exe->format != RB_FileFormat_Macho)) {
     goto done;
   }
-
+  
   RB_File *base_file  = dbg != 0 ? dbg : exe;
   U64      base_vaddr = exe->format == RB_FileFormat_ELF
-                        ? elf_base_addr_from_bin(&base_file->elf)
-                        : base_file->macho.base_vaddr;
-
+    ? elf_base_addr_from_bin(&base_file->elf)
+    : base_file->macho.base_vaddr;
+  
   RB_File          *sources[]        = {exe, dbg};
   ELF_SymbolArray   elf_symbols[2]   = {0};
   MACHO_SymbolArray macho_symbols[2] = {0};
@@ -964,7 +964,7 @@ rb_breakpad_public_records(Arena      *arena,
          sources[0]->data.str == src->data.str && sources[0]->data.size == src->data.size)) {
       continue;
     }
-
+    
     if (exe->format == RB_FileFormat_ELF) {
       ELF_Bin *bin          = &src->elf;
       B32      linked_image = bin->hdr.e_type == ELF_Type_Exec || bin->hdr.e_type == ELF_Type_Dyn;
@@ -973,11 +973,11 @@ rb_breakpad_public_records(Arena      *arena,
           linked_image |= bin->phdrs.v[idx].p_type == ELF_PType_Load;
         }
       }
-
+      
       if ( ! linked_image) {
         continue;
       }
-
+      
       elf_symbols[source_idx]   = elf_symbols_from_bin(scratch.arena, src->data, bin);
       source_counts[source_idx] = elf_symbols[source_idx].count;
     } else {
@@ -990,7 +990,7 @@ rb_breakpad_public_records(Arena      *arena,
     }
     capacity += source_counts[source_idx];
   }
-
+  
   if (capacity != 0) {
     // cover exactly the ranges used by emitted FUNC records, not all
     // scopes or CU ranges; PUBLIC is only a fallback where FUNC has no coverage
@@ -1007,7 +1007,7 @@ rb_breakpad_public_records(Arena      *arena,
         range_capacity += (opl - first) / 2;
       }
     }
-
+    
     Rng1U64Array covered = {0};
     covered.v = push_array_no_zero(scratch.arena, Rng1U64, range_capacity);
     for EachIndex(idx, procedure_count) {
@@ -1022,11 +1022,11 @@ rb_breakpad_public_records(Arena      *arena,
         }
       }
     }
-
+    
     if (covered.count > 1) {
       radsort(covered.v, covered.count, rb_func_range_is_before);
     }
-
+    
     U64 merged_count = 0;
     for EachIndex(idx, covered.count) {
       Rng1U64 range = covered.v[idx];
@@ -1037,26 +1037,26 @@ rb_breakpad_public_records(Arena      *arena,
       }
     }
     covered.count = merged_count;
-
+    
     RB_PublicSymbol *symbols = push_array_no_zero(scratch.arena, RB_PublicSymbol, capacity);
     U64              count   = 0;
     for EachElement(source_idx, sources) {
       for EachIndex(idx, source_counts[source_idx]) {
         B32 is_code = exe->format == RB_FileFormat_ELF
-                      ? rb_elf_symbol_is_code(&sources[source_idx]->elf, &elf_symbols[source_idx].v[idx])
-                      : rb_macho_symbol_is_code(&sources[source_idx]->macho, &macho_symbols[source_idx].v[idx]);
+          ? rb_elf_symbol_is_code(&sources[source_idx]->elf, &elf_symbols[source_idx].v[idx])
+          : rb_macho_symbol_is_code(&sources[source_idx]->macho, &macho_symbols[source_idx].v[idx]);
         if ( ! is_code) {
           continue;
         }
         U64 vaddr = exe->format == RB_FileFormat_ELF
-                    ? elf_symbols[source_idx].v[idx].raw.st_value
-                    : macho_symbols[source_idx].v[idx].value;
+          ? elf_symbols[source_idx].v[idx].raw.st_value
+          : macho_symbols[source_idx].v[idx].value;
         if (vaddr < base_vaddr || rng1u64_array_num_from_value__binary_search(&covered, vaddr - base_vaddr) != 0) {
           continue;
         }
         String8 name = exe->format == RB_FileFormat_ELF
-                       ? elf_symbols[source_idx].v[idx].name
-                       : macho_symbols[source_idx].v[idx].name;
+          ? elf_symbols[source_idx].v[idx].name
+          : macho_symbols[source_idx].v[idx].name;
         if (exe->format == RB_FileFormat_Macho && name.size != 0 && name.str[0] == '_') {
           name = str8_skip(name, 1); // remove exactly one Mach-O ABI prefix; no demangling
         }
@@ -1073,11 +1073,11 @@ rb_breakpad_public_records(Arena      *arena,
         }
       }
     }
-
+    
     if (count > 1) {
       radsort(symbols, count, rb_public_symbol_is_before);
     }
-
+    
     for (U64 idx = 0; idx < count;) {
       U64 end     = idx + 1;
       B32 aliases = 0;
@@ -1088,7 +1088,7 @@ rb_breakpad_public_records(Arena      *arena,
       idx = end;
     }
   }
-
+  
   done:;
   scratch_end(scratch);
   return result;
@@ -1144,7 +1144,7 @@ internal RB_SelectedInputs
 rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf, B32 force)
 {
   RB_SelectedInputs result = {0};
-
+  
   // Mach-O (thin / dSYM / .dSYM.zip)
   if (input_files_from_format_table[RB_FileFormat_Macho].count != 0) {
     B32 supported = 1;
@@ -1169,18 +1169,18 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
     }
     if (result.exe == 0) { result.exe = result.dbg; }
     if (result.dbg == 0) { result.dbg = result.exe; }
-
+    
     if (result.exe == 0 || result.dbg == 0) {
       supported = 0;
     } else {
       MACHO_Bin *exe_bin = &result.exe->macho;
       MACHO_Bin *dbg_bin = &result.dbg->macho;
       supported = supported &&
-                  exe_bin->arch == dbg_bin->arch &&
-                  exe_bin->base_vaddr == dbg_bin->base_vaddr &&
-                  exe_bin->has_uuid &&
-                  dbg_bin->has_uuid &&
-                  (allow_no_dwarf || (result.dbg->format_flags & RB_FileFormatFlag_HasDWARF) != 0);
+        exe_bin->arch == dbg_bin->arch &&
+        exe_bin->base_vaddr == dbg_bin->base_vaddr &&
+        exe_bin->has_uuid &&
+        dbg_bin->has_uuid &&
+      (allow_no_dwarf || (result.dbg->format_flags & RB_FileFormatFlag_HasDWARF) != 0);
       if (supported && ! force && ! MemoryMatch(exe_bin->uuid, dbg_bin->uuid, sizeof(exe_bin->uuid))) {
         result = (RB_SelectedInputs){
           .error = s("Mach-O executable and dSYM UUIDs do not match; use -force to skip this check.\n"),
@@ -1188,7 +1188,7 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
         goto done;
       }
     }
-
+    
     if ( ! supported) {
       result = (RB_SelectedInputs){
         .error = s("Provide one supported thin Mach-O with DWARF and a UUID, optionally with its matching executable; mixed formats are unsupported.\n"),
@@ -1196,7 +1196,7 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
     }
     goto done;
   }
-
+  
   // PE (+ optional DWARF) / PDB
   RB_File *pe_exe = 0;
   for EachNode(n, RB_FileNode, input_files_from_format_table[RB_FileFormat_PE].first) {
@@ -1208,12 +1208,12 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
   if (pe_exe == 0 && input_files_from_format_table[RB_FileFormat_PE].count != 0) {
     pe_exe = input_files_from_format_table[RB_FileFormat_PE].first->v;
   }
-
+  
   RB_File *pdb_dbg = 0;
   if (input_files_from_format_table[RB_FileFormat_PDB].count != 0) {
     pdb_dbg = input_files_from_format_table[RB_FileFormat_PDB].first->v;
   }
-
+  
   if (pdb_dbg != 0) {
     if (input_files_from_format_table[RB_FileFormat_ELF].count != 0) {
       result.error = s("Cannot mix ELF and PDB inputs.\n");
@@ -1238,13 +1238,13 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
     result.dbg = pdb_dbg;
     goto done;
   }
-
+  
   if (pe_exe != 0 && (pe_exe->format_flags & RB_FileFormatFlag_HasDWARF)) {
     result.exe = pe_exe;
     result.dbg = pe_exe;
     goto done;
   }
-
+  
   // ELF (embedded DWARF, split .debug, or stripped image for Breakpad PUBLIC)
   RB_File *elf_exe = 0;
   RB_File *elf_dbg = 0;
@@ -1282,7 +1282,7 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
     result.exe = elf_exe;
     result.dbg = elf_dbg;
   }
-
+  
   done:;
   return result;
 }
@@ -1335,7 +1335,7 @@ internal void
 rb_load_input_files(Arena *arena, CmdLine *cmdline)
 {
   Temp scratch = scratch_begin(&arena, 1);
-
+  
   String8List input_file_path_tasks = str8_list_copy(arena, &cmdline->inputs);
   String8List companion_tasks       = {0};
   B32         explicit_pass         = 1;
@@ -1346,7 +1346,7 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
       n = companion_tasks.first;
     }
     Temp iter_temp = temp_begin(scratch.arena);
-
+    
     String8 input_file_path = full_path_from_path(arena, n->string);
     if (input_file_path.size > 1 &&
         (input_file_path.str[input_file_path.size - 1] == '/' || input_file_path.str[input_file_path.size - 1] == '\\')) {
@@ -1365,7 +1365,7 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
       }
       input_file_path = dwarf_path;
     }
-
+    
     // skip companion if the user already provided an explicit debug file or this exact path
     if ( ! explicit_pass) {
       B32 skip = 0;
@@ -1390,7 +1390,7 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
         continue;
       }
     }
-
+    
     B32            is_dsym_zip     = str8_match_wildcard(input_file_path, s("*.dSYM.zip"), StringMatchFlag_CaseInsensitive);
     File           file            = file_open(AccessFlag_Read|AccessFlag_ShareRead, input_file_path);
     FileMap        file_map        = file_map_open(AccessFlag_Read, file);
@@ -1400,7 +1400,7 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
     String8        file_data       = mapped_data;
     String8        archive_member  = str8_zero();
     Arena         *data_arena      = 0;
-
+    
     // override input file data with the archive member (Mach-O with DWARF)
     if (is_dsym_zip) {
       ZIP_Archive  zip       = zip_archive_from_data(iter_temp.arena, file_data);
@@ -1415,14 +1415,14 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
           archive_member = str8_copy(arena, entry->name);
         }
       }
-
+      
       // the ZIP mapping is independent of the inflated image and its slice
       RB_File archive = {.file = file, .file_map = file_map, .mapped_data = mapped_data};
       rb_release_input_file(&archive);
       mapped_data = str8_zero();
       file_map    = (FileMap){0};
       file        = (File){0};
-
+      
       if ( ! extracted.valid) {
         log_user_errorf("%S: %S\n", input_file_path, error);
         rb_shared->input_error = 1;
@@ -1434,7 +1434,7 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
       file_data = extracted.data;
       log_infof("%S recognized as dSYM ZIP\n", n->string);
     }
-
+    
     RB_FileFormat      file_format       = is_dsym_zip ? RB_FileFormat_Macho : rb_file_format_from_data(file_data);
     RB_FileFormatFlags file_format_flags = explicit_pass ? RB_FileFormatFlag_Explicit : 0;
     if ( ! is_dsym_zip) {
@@ -1444,7 +1444,7 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
         log_infof("%S was not recognized as a supported format.\n", n->string);
       }
     }
-
+    
     if (file_format != RB_FileFormat_Null) {
       RB_InputImage image = rb_input_image_from_data(arena, file_format, file_data, rb_shared->arch_hint, rb_shared->arch_hint_is_explicit);
       if ( ! image.valid) {
@@ -1458,122 +1458,122 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
       }
       file_data = image.data;
     }
-
+    
     PE_BinInfo pe_bin_info = {0};
     ELF_Bin    elf_bin     = {0};
     MACHO_Bin  macho_bin   = {0};
-
+    
     switch (file_format) {
-    case RB_FileFormat_PE: {
-      pe_bin_info = pe_bin_info_from_data(arena, file_data);
-
-      String8          raw_debug_dir = str8_substr(file_data, pe_bin_info.data_dir_franges[PE_DataDirectoryIndex_DEBUG]);
-      PE_DebugInfoList debug_dir     = pe_debug_info_list_from_raw_debug_dir(iter_temp.arena, file_data, raw_debug_dir);
-      for EachNode(dn, PE_DebugInfoNode, debug_dir.first) {
-        if (dn->v.path.size == 0) { continue; }
-        log_infof("Found reference to separate debug info file in %S (%S) at %S\n", input_file_path, rb_file_format_display_name_table[file_format], dn->v.path);
-
-        String8 debug_info_path = rb_resolve_companion_path(arena, dn->v.path, input_file_path);
-        if ( ! file_path_exists(debug_info_path)) {
-          String8 sibling_path = str8f(arena, "%S/%S", str8_chop_last_slash(input_file_path), str8_skip_last_slash(dn->v.path));
-          if (file_path_exists(sibling_path)) {
-            debug_info_path = sibling_path;
-          } else {
-            log_infof("Failed to find debug PE debug info file: %S", dn->v.path);
-            continue;
-          }
-        }
-        str8_list_push(arena, &companion_tasks, debug_info_path);
-      }
-
-      String8             raw_section_table = str8_substr(file_data, pe_bin_info.section_table_range);
-      String8             string_table      = str8_substr(file_data, pe_bin_info.string_table_range);
-      U64                 section_count     = raw_section_table.size / sizeof(COFF_SectionHeader);
-      COFF_SectionHeader *section_table     = (COFF_SectionHeader *)raw_section_table.str;
-      if (dw_is_dwarf_present_coff_section_table(string_table, section_count, section_table)) {
-        log_infof("DWARF data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
-        file_format_flags |= RB_FileFormatFlag_HasDWARF;
-      }
-    } break;
-
-    case RB_FileFormat_ELF: {
-      elf_bin = elf_bin_from_data(arena, file_data);
-      ELF_GnuDebugLink debug_link = elf_gnu_debug_link_from_bin(file_data, &elf_bin);
-      if (debug_link.path.size != 0) {
-        log_infof("Found reference to separate debug info file in %S (%S) at %S\n", n->string, rb_file_format_display_name_table[file_format], debug_link.path);
-        str8_list_push(arena, &companion_tasks, rb_resolve_companion_path(arena, debug_link.path, input_file_path));
-      }
-
-      if (dw_is_dwarf_present_from_elf_bin(file_data, &elf_bin)) {
-        log_infof("DWARF data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
-        file_format_flags |= RB_FileFormatFlag_HasDWARF;
-      }
-
-      for EachIndex(sect_idx, elf_bin.hdr.e_shnum) {
-        String8 name = elf_name_from_shdr64(file_data, &elf_bin, &elf_bin.shdrs.v[sect_idx]);
-        if (str8_match(name, s(".eh_frame_hdr"), 0)) {
-          log_infof("EH frame data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
-          file_format_flags |= RB_FileFormatFlag_HasEhFrame;
-          break;
-        }
-      }
-    } break;
-
-    case RB_FileFormat_Macho: {
-      macho_bin = macho_bin_from_data(arena, file_data);
-      if ( ! macho_bin.valid) {
-        log_user_errorf("%S: %S\n", input_file_path, macho_bin.error);
-        rb_shared->input_error = 1;
-      } else if (is_dsym_zip && macho_bin.file_type != MACHO_FileType_DSYM) {
-        log_user_errorf("%S: DWARF member is not a Mach-O dSYM image\n", input_file_path);
-        rb_shared->input_error = 1;
-      } else {
-        DW_Raw raw = dw_raw_from_macho_bin(file_data, &macho_bin);
-        if (raw.sec[DW_SectionKind_Info].data.size != 0 && raw.sec[DW_SectionKind_Abbrev].data.size != 0) {
-          file_format_flags |= RB_FileFormatFlag_HasDWARF;
-          log_infof("DWARF data detected in %S (Mach-O)\n", input_file_path);
-        } else if (macho_bin.file_type != MACHO_FileType_DSYM) {
-          String8 dsym_bundle = str8f(iter_temp.arena, "%S.dSYM", input_file_path);
-          String8 dsym_path   = str8f(iter_temp.arena, "%S/Contents/Resources/DWARF/%S", dsym_bundle, str8_skip_last_slash(input_file_path));
-          String8 dsym_zip    = str8f(iter_temp.arena, "%S.dSYM.zip", input_file_path);
-          if (file_path_exists(dsym_path)) {
-            log_infof("Found sibling dSYM for %S at %S\n", input_file_path, dsym_path);
-            str8_list_push(arena, &companion_tasks, str8_copy(arena, dsym_path));
-          } else if (folder_path_exists(dsym_bundle)) {
-            String8 found = rb_find_dwarf_input_in_dsym_bundle(arena, dsym_bundle, 0);
-            if (found.size != 0) {
-              log_infof("Found sibling dSYM for %S at %S\n", input_file_path, found);
-              str8_list_push(arena, &companion_tasks, found);
+      case RB_FileFormat_PE: {
+        pe_bin_info = pe_bin_info_from_data(arena, file_data);
+        
+        String8          raw_debug_dir = str8_substr(file_data, pe_bin_info.data_dir_franges[PE_DataDirectoryIndex_DEBUG]);
+        PE_DebugInfoList debug_dir     = pe_debug_info_list_from_raw_debug_dir(iter_temp.arena, file_data, raw_debug_dir);
+        for EachNode(dn, PE_DebugInfoNode, debug_dir.first) {
+          if (dn->v.path.size == 0) { continue; }
+          log_infof("Found reference to separate debug info file in %S (%S) at %S\n", input_file_path, rb_file_format_display_name_table[file_format], dn->v.path);
+          
+          String8 debug_info_path = rb_resolve_companion_path(arena, dn->v.path, input_file_path);
+          if ( ! file_path_exists(debug_info_path)) {
+            String8 sibling_path = str8f(arena, "%S/%S", str8_chop_last_slash(input_file_path), str8_skip_last_slash(dn->v.path));
+            if (file_path_exists(sibling_path)) {
+              debug_info_path = sibling_path;
+            } else {
+              log_infof("Failed to find debug PE debug info file: %S", dn->v.path);
+              continue;
             }
-          } else if (file_path_exists(dsym_zip)) {
-            log_infof("Found sibling dSYM ZIP for %S at %S\n", input_file_path, dsym_zip);
-            str8_list_push(arena, &companion_tasks, str8_copy(arena, dsym_zip));
+          }
+          str8_list_push(arena, &companion_tasks, debug_info_path);
+        }
+        
+        String8             raw_section_table = str8_substr(file_data, pe_bin_info.section_table_range);
+        String8             string_table      = str8_substr(file_data, pe_bin_info.string_table_range);
+        U64                 section_count     = raw_section_table.size / sizeof(COFF_SectionHeader);
+        COFF_SectionHeader *section_table     = (COFF_SectionHeader *)raw_section_table.str;
+        if (dw_is_dwarf_present_coff_section_table(string_table, section_count, section_table)) {
+          log_infof("DWARF data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
+          file_format_flags |= RB_FileFormatFlag_HasDWARF;
+        }
+      } break;
+      
+      case RB_FileFormat_ELF: {
+        elf_bin = elf_bin_from_data(arena, file_data);
+        ELF_GnuDebugLink debug_link = elf_gnu_debug_link_from_bin(file_data, &elf_bin);
+        if (debug_link.path.size != 0) {
+          log_infof("Found reference to separate debug info file in %S (%S) at %S\n", n->string, rb_file_format_display_name_table[file_format], debug_link.path);
+          str8_list_push(arena, &companion_tasks, rb_resolve_companion_path(arena, debug_link.path, input_file_path));
+        }
+        
+        if (dw_is_dwarf_present_from_elf_bin(file_data, &elf_bin)) {
+          log_infof("DWARF data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
+          file_format_flags |= RB_FileFormatFlag_HasDWARF;
+        }
+        
+        for EachIndex(sect_idx, elf_bin.hdr.e_shnum) {
+          String8 name = elf_name_from_shdr64(file_data, &elf_bin, &elf_bin.shdrs.v[sect_idx]);
+          if (str8_match(name, s(".eh_frame_hdr"), 0)) {
+            log_infof("EH frame data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
+            file_format_flags |= RB_FileFormatFlag_HasEhFrame;
+            break;
           }
         }
-      }
-    } break;
-
-    case RB_FileFormat_COFF_OBJ:
-    case RB_FileFormat_COFF_BigOBJ: {
-      COFF_FileHeaderInfo coff_obj      = coff_file_header_info_from_data(file_data);
-      String8             string_table  = str8_substr(file_data, coff_obj.string_table_range);
-      U64                 section_count = coff_obj.section_count_no_null;
-      COFF_SectionHeader *section_table = (COFF_SectionHeader *)str8_substr(file_data, coff_obj.section_table_range).str;
-      if (dw_is_dwarf_present_coff_section_table(string_table, section_count, section_table)) {
-        log_infof("DWARF data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
-        file_format_flags |= RB_FileFormatFlag_HasDWARF;
-      }
-    } break;
-
-    case RB_FileFormat_PDB:
-    case RB_FileFormat_COFF_Archive:
-    case RB_FileFormat_COFF_ThinArchive:
-    case RB_FileFormat_RDI:
-    case RB_FileFormat_Null:
-    break;
-    default: InvalidPath;
+      } break;
+      
+      case RB_FileFormat_Macho: {
+        macho_bin = macho_bin_from_data(arena, file_data);
+        if ( ! macho_bin.valid) {
+          log_user_errorf("%S: %S\n", input_file_path, macho_bin.error);
+          rb_shared->input_error = 1;
+        } else if (is_dsym_zip && macho_bin.file_type != MACHO_FileType_DSYM) {
+          log_user_errorf("%S: DWARF member is not a Mach-O dSYM image\n", input_file_path);
+          rb_shared->input_error = 1;
+        } else {
+          DW_Raw raw = dw_raw_from_macho_bin(file_data, &macho_bin);
+          if (raw.sec[DW_SectionKind_Info].data.size != 0 && raw.sec[DW_SectionKind_Abbrev].data.size != 0) {
+            file_format_flags |= RB_FileFormatFlag_HasDWARF;
+            log_infof("DWARF data detected in %S (Mach-O)\n", input_file_path);
+          } else if (macho_bin.file_type != MACHO_FileType_DSYM) {
+            String8 dsym_bundle = str8f(iter_temp.arena, "%S.dSYM", input_file_path);
+            String8 dsym_path   = str8f(iter_temp.arena, "%S/Contents/Resources/DWARF/%S", dsym_bundle, str8_skip_last_slash(input_file_path));
+            String8 dsym_zip    = str8f(iter_temp.arena, "%S.dSYM.zip", input_file_path);
+            if (file_path_exists(dsym_path)) {
+              log_infof("Found sibling dSYM for %S at %S\n", input_file_path, dsym_path);
+              str8_list_push(arena, &companion_tasks, str8_copy(arena, dsym_path));
+            } else if (folder_path_exists(dsym_bundle)) {
+              String8 found = rb_find_dwarf_input_in_dsym_bundle(arena, dsym_bundle, 0);
+              if (found.size != 0) {
+                log_infof("Found sibling dSYM for %S at %S\n", input_file_path, found);
+                str8_list_push(arena, &companion_tasks, found);
+              }
+            } else if (file_path_exists(dsym_zip)) {
+              log_infof("Found sibling dSYM ZIP for %S at %S\n", input_file_path, dsym_zip);
+              str8_list_push(arena, &companion_tasks, str8_copy(arena, dsym_zip));
+            }
+          }
+        }
+      } break;
+      
+      case RB_FileFormat_COFF_OBJ:
+      case RB_FileFormat_COFF_BigOBJ: {
+        COFF_FileHeaderInfo coff_obj      = coff_file_header_info_from_data(file_data);
+        String8             string_table  = str8_substr(file_data, coff_obj.string_table_range);
+        U64                 section_count = coff_obj.section_count_no_null;
+        COFF_SectionHeader *section_table = (COFF_SectionHeader *)str8_substr(file_data, coff_obj.section_table_range).str;
+        if (dw_is_dwarf_present_coff_section_table(string_table, section_count, section_table)) {
+          log_infof("DWARF data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
+          file_format_flags |= RB_FileFormatFlag_HasDWARF;
+        }
+      } break;
+      
+      case RB_FileFormat_PDB:
+      case RB_FileFormat_COFF_Archive:
+      case RB_FileFormat_COFF_ThinArchive:
+      case RB_FileFormat_RDI:
+      case RB_FileFormat_Null:
+      break;
+      default: InvalidPath;
     }
-
+    
     RB_File *f = push_array(arena, RB_File, 1);
     f->data_arena     = data_arena;
     f->format         = file_format;
@@ -1585,27 +1585,27 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
     f->mapped_data    = mapped_data;
     f->data           = file_data;
     switch (file_format) {
-    case RB_FileFormat_PE:    f->pe    = pe_bin_info; break;
-    case RB_FileFormat_ELF:   f->elf   = elf_bin;     break;
-    case RB_FileFormat_Macho: f->macho = macho_bin;   break;
-    default: break;
+      case RB_FileFormat_PE:    f->pe    = pe_bin_info; break;
+      case RB_FileFormat_ELF:   f->elf   = elf_bin;     break;
+      case RB_FileFormat_Macho: f->macho = macho_bin;   break;
+      default: break;
     }
-
+    
     RB_FileNode *file_n = push_array(arena, RB_FileNode, 1);
     file_n->v = f;
     SLLQueuePush(rb_shared->input_files.first, rb_shared->input_files.last, file_n);
     rb_shared->input_files.count += 1;
-
+    
     RB_FileList *bucket   = &rb_shared->input_files_from_format_table[file_format];
     RB_FileNode *bucket_n = push_array(arena, RB_FileNode, 1);
     bucket_n->v = f;
     SLLQueuePush(bucket->first, bucket->last, bucket_n);
     bucket->count += 1;
-
+    
     temp_end(iter_temp);
     n = n->next;
   }
-
+  
   scratch_end(scratch);
 }
 
@@ -1620,7 +1620,7 @@ rb_output_kind_from_cmdline(CmdLine *cmdline, String8 output_path)
       break;
     }
   }
-
+  
   if (result == RB_OutputKind_Null) {
     String8 ext = str8_skip_last_dot(output_path);
     if (str8_match(ext, s("rdi"), StringMatchFlag_CaseInsensitive)) {
@@ -1636,7 +1636,7 @@ rb_output_kind_from_cmdline(CmdLine *cmdline, String8 output_path)
       result = RB_OutputKind_Breakpad;
     }
   }
-
+  
   return result;
 }
 
@@ -1702,12 +1702,12 @@ rb_breakpad_line_spans_append_from_table(Arena                   *arena,
         if (line_voff_min >= line_voff_opl) { continue; }
       }
       rb_breakpad_line_span_list_push(arena, out, (RB_BreakpadLineSpan){
-        .voff_min = line_voff_min,
-        .voff_opl = line_voff_opl,
-        .line_num = line->line_num,
-        .file_idx = line->file_idx,
-        .priority = priority,
-      });
+                                        .voff_min = line_voff_min,
+                                        .voff_opl = line_voff_opl,
+                                        .line_num = line->line_num,
+                                        .file_idx = line->file_idx,
+                                        .priority = priority,
+                                      });
       prev_opl = line_voff_opl;
       has_prev = 1;
     }
@@ -1733,9 +1733,9 @@ rb_breakpad_line_spans_resolve(Arena *arena, RB_BreakpadLineSpanList *raw_spans,
     rb_breakpad_line_span_list_push(arena, out, raw_spans->v[0]);
     return;
   }
-
+  
   radsort(raw_spans->v, n, rb_breakpad_line_span_is_before);
-
+  
   // stack invariant: priority non-decreasing and voff_opl strictly decreasing
   // from bottom to top, so stack[top] is always the active innermost span and
   // always expires first
@@ -1744,10 +1744,10 @@ rb_breakpad_line_spans_resolve(Arena *arena, RB_BreakpadLineSpanList *raw_spans,
   U64                  stack_cap   = ArrayCount(inline_stack);
   U64                  stack_count = 0;
   U64                  cur_voff    = 0;
-
+  
   for (U64 idx = 0; idx <= n; idx += 1) {
     U64 next_voff = idx < n ? raw_spans->v[idx].voff_min : max_U64;
-
+    
     // pop and emit active spans that end at or before next_voff
     while (stack_count > 0 && stack[stack_count - 1].voff_opl <= next_voff) {
       RB_BreakpadLineSpan top = stack[--stack_count];
@@ -1757,17 +1757,17 @@ rb_breakpad_line_spans_resolve(Arena *arena, RB_BreakpadLineSpanList *raw_spans,
         cur_voff = top.voff_opl;
       }
     }
-
+    
     if (idx == n) { break; }
-
+    
     RB_BreakpadLineSpan s = raw_spans->v[idx];
-
+    
     // find insertion slot by priority (higher priority = deeper inline scope)
     U64 k = stack_count;
     while (k > 0 && stack[k - 1].priority >= s.priority) {
       k -= 1;
     }
-
+    
     if (k == stack_count) {
       // nested / highest-priority span becomes active at s.voff_min
       if (stack_count > 0 && cur_voff < s.voff_min) {
@@ -1868,44 +1868,44 @@ rb_bp_write_str8(U8 *dst, String8 s)
 internal inline U8 *
 rb_bp_write_u64_hex(U8 *dst, U64 x)
 {
-    // this must be implemented with xor so msvc can do decent codegen
-    U32 zcount = (bsr64(x) ^ 63) / 4;
-
+  // this must be implemented with xor so msvc can do decent codegen
+  U32 zcount = (bsr64(x) ^ 63) / 4;
+  
 #if ARCH_X64
-    __m128i bytes = _mm_cvtsi64_si128(bswap_u64(x << (zcount * 4)));
-
-    // 4-bit nibbles
-    __m128i nibbles = _mm_unpacklo_epi8(_mm_srli_epi64(bytes, 4), bytes);
-    nibbles = _mm_and_si128(nibbles, _mm_set1_epi8(0xf));
-
-    // if nibble > 9
-    __m128i mask = _mm_cmpgt_epi8(nibbles, _mm_set1_epi8(9));
-
-    // result for 0..9
-    __m128i result = _mm_add_epi8(nibbles, _mm_set1_epi8('0'));
-
-    // update for a..f
-    const char offset = 'a' - '0' - 10;
-    result = _mm_add_epi8(result, _mm_and_si128(mask, _mm_set1_epi8(offset)));
-
-    _mm_storeu_si128((__m128i*)dst, result);
-
-    return dst + 16 - zcount;
+  __m128i bytes = _mm_cvtsi64_si128(bswap_u64(x << (zcount * 4)));
+  
+  // 4-bit nibbles
+  __m128i nibbles = _mm_unpacklo_epi8(_mm_srli_epi64(bytes, 4), bytes);
+  nibbles = _mm_and_si128(nibbles, _mm_set1_epi8(0xf));
+  
+  // if nibble > 9
+  __m128i mask = _mm_cmpgt_epi8(nibbles, _mm_set1_epi8(9));
+  
+  // result for 0..9
+  __m128i result = _mm_add_epi8(nibbles, _mm_set1_epi8('0'));
+  
+  // update for a..f
+  const char offset = 'a' - '0' - 10;
+  result = _mm_add_epi8(result, _mm_and_si128(mask, _mm_set1_epi8(offset)));
+  
+  _mm_storeu_si128((__m128i*)dst, result);
+  
+  return dst + 16 - zcount;
 #elif ARCH_ARM64
-    uint8x8_t bytes = vreinterpret_u8_u64(vcreate_u64(bswap_u64(x << (zcount * 4))));
-
-    // 4-bit nibbles
-    uint8x8x2_t nibbles2 = vzip_u8(vshr_n_u8(bytes, 4), bytes);
-    uint8x16_t nibbles = vcombine_u8(nibbles2.val[0], nibbles2.val[1]);
-    nibbles = vandq_u8(nibbles, vdupq_n_u8(0xf));
-
-    // nibbles -> ascii digit
-    const char* table = "0123456789abcdef";
-    uint8x16_t result = vqtbl1q_u8(vld1q_u8((const U8*)table), nibbles);
-
-    vst1q_u8(dst, result);
-
-    return dst + 16 - zcount;
+  uint8x8_t bytes = vreinterpret_u8_u64(vcreate_u64(bswap_u64(x << (zcount * 4))));
+  
+  // 4-bit nibbles
+  uint8x8x2_t nibbles2 = vzip_u8(vshr_n_u8(bytes, 4), bytes);
+  uint8x16_t nibbles = vcombine_u8(nibbles2.val[0], nibbles2.val[1]);
+  nibbles = vandq_u8(nibbles, vdupq_n_u8(0xf));
+  
+  // nibbles -> ascii digit
+  const char* table = "0123456789abcdef";
+  uint8x16_t result = vqtbl1q_u8(vld1q_u8((const U8*)table), nibbles);
+  
+  vst1q_u8(dst, result);
+  
+  return dst + 16 - zcount;
 #else
   read_only local_persist U8 hex_chars[16] = "0123456789abcdef";
   U8  tmp[16];
@@ -2053,10 +2053,10 @@ rb_breakpad_emit_inline_scopes(Arena                   *temp_arena,
         RDI_LineTable *child_lt = rdi_element_from_name_idx(rdi, LineTables, site->line_table_idx);
         rdi_parsed_from_line_table(rdi, child_lt, &child_info);
       }
-
+      
       U64 vfirst = Min(child->voff_range_first, scope_voff_count);
       U64 vopl   = Min(child->voff_range_opl, scope_voff_count);
-
+      
       // Collect ranges of this inline site that overlap the current FUNC range.
       Rng1U64  inline_clipped[8];
       Temp     rng_temp = {0};
@@ -2074,7 +2074,7 @@ rb_breakpad_emit_inline_scopes(Arena                   *temp_arena,
           clipped[clipped_count++] = r1u64(rmin, rmax);
         }
       }
-
+      
       if (clipped_count != 0) {
         U32 call_line = 0;
         U32 call_file_idx = 0;
@@ -2087,9 +2087,9 @@ rb_breakpad_emit_inline_scopes(Arena                   *temp_arena,
         }
         U32 name_idx  = site->name_string_idx < string_table_count ? site->name_string_idx : 0;
         U32 origin_id = origin_id_from_str_idx[name_idx];
-
+        
         rb_bp_write_inline_line(out, nest_level, call_line, call_file_id, origin_id, clipped, clipped_count);
-
+        
         // collect this inline site's own line spans with monotonically increasing DFS priority
         if (child_info.count != 0) {
           U32 priority = (*next_span_priority)++;
@@ -2097,7 +2097,7 @@ rb_breakpad_emit_inline_scopes(Arena                   *temp_arena,
             rb_breakpad_line_spans_append_from_table(temp_arena, &child_info, clipped[k].min, clipped[k].max, source_file_count, priority, spans);
           }
         }
-
+        
         // Recurse into nested inlines in DFS order so parent INLINE precedes child INLINE.
         rb_breakpad_emit_inline_scopes(temp_arena, rdi, scopes, scope_count, scope_voffs, scope_voff_count,
                                        inline_sites, inline_site_count, origin_id_from_str_idx, string_table_count,
@@ -2130,7 +2130,7 @@ rb_emit_breakpad(Arena        *arena,
                  String8List  *out_blobs)
 {
   Temp scratch = scratch_begin(&arena, 1);
-
+  
   typedef struct {
     String8List  dump;
     String8List *lane_file_dumps;
@@ -2177,12 +2177,12 @@ rb_emit_breakpad(Arena        *arena,
 #endif
   }
   lane_sync_u64(&p2b_shared, 0);
-
+  
   // MODULE + INFO
   U64 module_valid = 0;
   if (lane_idx() == 0) ProfScope("Dump MODULE + INFO") {
     RDI_TopLevelInfo *tli = rdi_element_from_name_idx(rdi, TopLevelInfo, 0);
-
+    
     // infer module name: explicit override, else PDB filename on Windows PDB, else exe/archive member, else RDI/dbg
     String8 module_name_string = module_name_override;
     if (module_name_string.size == 0) {
@@ -2199,13 +2199,13 @@ rb_emit_breakpad(Arena        *arena,
       }
       module_name_string = str8_skip_last_slash(module_name_string);
     }
-
+    
     String8 os        = s("");
     String8 cpu       = rb_breakpad_cpu_from_arch(arch_from_rdi_arch(tli->arch));
     String8 debug_id  = s("");
     String8 code_id   = s("");
     String8 code_file = s("");
-
+    
     if (exe != 0 && exe->format == RB_FileFormat_Macho) {
       os       = s("mac");
       cpu      = rb_breakpad_cpu_from_arch(exe->macho.arch);
@@ -2218,12 +2218,12 @@ rb_emit_breakpad(Arena        *arena,
         log_user_errorf("unsupported ELF machine %u\n", exe->elf.hdr.e_machine);
         goto done;
       }
-
+      
       String8 build_id = elf_note_desc_from_bin(exe->data, &exe->elf, s("GNU"), GNU_NoteType_BuildId);
       if (build_id.size == 0 && exe != elf_dbg) {
         build_id = elf_note_desc_from_bin(elf_dbg->data, &elf_dbg->elf, s("GNU"), GNU_NoteType_BuildId);
       }
-
+      
       U8      text_identifier[16] = {0};
       String8 identifier          = build_id;
       if (identifier.size == 0 &&
@@ -2231,7 +2231,7 @@ rb_emit_breakpad(Arena        *arena,
            (exe != elf_dbg && rb_breakpad_elf_text_identifier(elf_dbg->data, &elf_dbg->elf, text_identifier)))) {
         identifier = str8(text_identifier, sizeof(text_identifier));
       }
-
+      
       if (identifier.size) {
         // debug ID uses GUID byte ordering plus age zero; CODE_ID preserves the
         // complete build ID, or the raw 16-byte text fallback when no ID exists
@@ -2243,7 +2243,7 @@ rb_emit_breakpad(Arena        *arena,
     } else if ((exe != 0 && exe->format == RB_FileFormat_PE) ||
                (dbg != 0 && dbg->format == RB_FileFormat_PDB)) {
       os = s("windows");
-
+      
       Guid guid     = {0};
       U32  age      = 0;
       B32  got_guid = 0;
@@ -2252,7 +2252,7 @@ rb_emit_breakpad(Arena        *arena,
         got_guid = rb_pdb_guid_age_arch(dbg, &guid, &age, &pdb_arch);
         cpu      = rb_breakpad_cpu_from_arch(pdb_arch);
       }
-
+      
       if (exe != 0 && exe->format == RB_FileFormat_PE) {
         if (exe->pe.arch != Arch_Null) {
           cpu = rb_breakpad_cpu_from_arch(exe->pe.arch);
@@ -2265,13 +2265,13 @@ rb_emit_breakpad(Arena        *arena,
           got_guid = rb_pe_pdb70_guid_age(exe, &guid, &age);
         }
       }
-
+      
       if (got_guid) {
         debug_id = rb_breakpad_debug_id_from_guid_age(arena, guid, age);
       }
     }
     done:;
-
+    
     module_valid = debug_id.size != 0 && cpu.size != 0 && module_name_string.size != 0;
     if (module_valid) {
       str8_list_pushf(arena, &p2b_shared->dump, "MODULE %S %S %S %S\n", os, cpu, debug_id, module_name_string);
@@ -2310,7 +2310,7 @@ rb_emit_breakpad(Arena        *arena,
     U64             scope_voff_count        = 0;
     U64            *scope_voffs             = rdi_table_from_name(rdi, ScopeVOffData, &scope_voff_count);
     B32             have_inlines            = emit_inlines && inline_site_count > 1 && origin_id_from_str_idx != 0;
-
+    
     ProfScope("dump FILE records") {
       if (strip_prefix.size != 0) {
         strip_prefix = rb_normalize_dir_prefix(scratch.arena, strip_prefix);
@@ -2327,14 +2327,14 @@ rb_emit_breakpad(Arena        *arena,
       }
       lane_sync();
     }
-
+    
     if (have_inlines) ProfScope("dump INLINE_ORIGIN records") {
       U64  string_offs_count = 0;
       U32 *string_offs       = rdi_table_from_name(rdi, StringTable, &string_offs_count);
       U64  string_data_size  = 0;
       U8  *string_data       = rdi_table_from_name(rdi, StringData, &string_data_size);
       U8  *str_used          = p2b_shared->str_used;
-
+      
       // Pass 1: mark every StringTable index referenced by an inline site (parallel).
       Rng1U64 site_range = lane_range(inline_site_count - 1);
       for EachInRange(idx, site_range) {
@@ -2347,7 +2347,7 @@ rb_emit_breakpad(Arena        *arena,
         }
       }
       lane_sync();
-
+      
       // Pass 2: normalize empty strings to index 0 and count unique non-empty names per lane.
       Rng1U64 str_range = lane_range(string_table_count);
       U64 local_count = 0;
@@ -2375,7 +2375,7 @@ rb_emit_breakpad(Arena        *arena,
       }
       p2b_shared->lane_origin_counts[lane_idx()] = local_count;
       lane_sync();
-
+      
       // prefix-sum origin base IDs per lane on lane 0 (reserving ID 0 if omitted name is used)
       if (lane_idx() == 0) {
         U64 cursor = (str_used[0] != 0) ? 1 : 0;
@@ -2387,7 +2387,7 @@ rb_emit_breakpad(Arena        *arena,
         p2b_shared->lane_origin_counts[lane_count()] = cursor;
       }
       lane_sync();
-
+      
       // Pass 3: assign origin_ids and emit INLINE_ORIGIN lines into per-lane buffers in parallel.
       RB_BreakpadWriter writer = {
         .arena = arena,
@@ -2417,7 +2417,7 @@ rb_emit_breakpad(Arena        *arena,
       rb_bp_writer_commit(&writer);
       lane_sync();
     }
-
+    
     ProfScope("dump FUNC + PUBLIC records") {
       // overlap PUBLIC record generation with parallel FUNC dumping when multiple lanes are active
       if (lane_count() > 1 && lane_idx() == 0) {
@@ -2425,7 +2425,7 @@ rb_emit_breakpad(Arena        *arena,
           p2b_shared->public_dumps = rb_breakpad_public_records(arena, rdi, exe, dbg, emit_multiple_marker);
         }
       }
-
+      
       U64 chunk_count = p2b_shared->func_chunk_count;
       RB_BreakpadWriter writer = {
         .arena = arena,
@@ -2433,31 +2433,31 @@ rb_emit_breakpad(Arena        *arena,
       for (;;) {
         U64 chunk_idx = ins_atomic_u64_inc_eval(&p2b_shared->func_chunk_cursor) - 1;
         if (chunk_idx >= chunk_count) { break; }
-
+        
         U64 idx_min = chunk_idx * RB_BREAKPAD_PROC_CHUNK_SIZE;
         U64 idx_opl = Min(idx_min + RB_BREAKPAD_PROC_CHUNK_SIZE, proc_count);
         writer.out  = &p2b_shared->func_chunk_dumps[chunk_idx];
-
+        
         for (U64 idx = idx_min; idx < idx_opl; idx += 1) {
           // breakpad FUNC records carry a single contiguous range, so emit one
           // FUNC + clipped line block per non-empty voff range of the procedure
           RDI_Symbol *proc       = &procs[idx];
           RDI_Scope  *root_scope = rdi_element_from_name_idx(rdi, Scopes, proc->root_scope_idx);
-
+          
           U64 voff_first = Min(root_scope->voff_range_first, scope_voff_count);
           U64 voff_opl   = Min(root_scope->voff_range_opl, scope_voff_count);
           if (voff_first + 1 >= voff_opl) { continue; }
-
+          
           Temp    temp = temp_begin(scratch.arena);
           String8 name = {0};
-
+          
           for (U64 voff_idx = voff_first; voff_idx + 1 < voff_opl; voff_idx += 2) {
             RDIM_Rng1U64 voff_range = {
               scope_voffs[voff_idx + 0],
               scope_voffs[voff_idx + 1],
             };
             if (voff_range.min >= voff_range.max) { continue; }
-
+            
             // dump function header
             if (name.size == 0) {
               if (str8_from_rdi_string_idx(rdi, proc->name_string_idx).size == 0) {
@@ -2468,13 +2468,13 @@ rb_emit_breakpad(Arena        *arena,
               }
             }
             rb_bp_write_func_line(&writer, voff_range.min, voff_range.max - voff_range.min, name);
-
+            
             // extract unit line table
             RDI_Unit            *unit       = rdi_unit_from_voff(rdi, voff_range.min);
             RDI_LineTable       *line_table = rdi_line_table_from_unit(rdi, unit);
             RDI_ParsedLineTable  line_info  = {0};
             rdi_parsed_from_line_table(rdi, line_table, &line_info);
-
+            
             if (have_inlines && root_scope->first_child_scope_idx != 0) {
               Temp                    inline_temp        = temp_begin(temp.arena);
               RB_BreakpadLineSpanList raw_spans          = {0};
@@ -2504,7 +2504,7 @@ rb_emit_breakpad(Arena        *arena,
                   first = line_info.count - 1;
                 }
               }
-
+              
               // advance by index so empty intervals and sequence-end gaps cannot stop
               // the rest of the range; only emit nonempty spans clipped to the FUNC
               for (U64 line_info_idx = first > 0 ? first - 1 : 0;
@@ -2527,7 +2527,7 @@ rb_emit_breakpad(Arena        *arena,
         }
         rb_bp_writer_commit(&writer);
       }
-
+      
       if (lane_count() == 1 && lane_idx() == 0) {
         ProfScope("dump PUBLIC records") {
           p2b_shared->public_dumps = rb_breakpad_public_records(arena, rdi, exe, dbg, emit_multiple_marker);
@@ -2535,7 +2535,7 @@ rb_emit_breakpad(Arena        *arena,
       }
     }
     lane_sync();
-
+    
     if (lane_idx() == 0) {
       for EachIndex(ln_idx, lane_count()) {
         str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->lane_file_dumps[ln_idx]);
@@ -2551,17 +2551,17 @@ rb_emit_breakpad(Arena        *arena,
       str8_list_concat_in_place(&p2b_shared->dump, &p2b_shared->public_dumps);
     }
     lane_sync();
-
+    
     *out_blobs = p2b_shared->dump;
   }
-
+  
 #if OS_WINDOWS
   if (lane_idx() == 0 && p2b_shared->case_cache != 0) {
     rb_path_case_cache_release((RB_PathCaseCache *)p2b_shared->case_cache);
     p2b_shared->case_cache = 0;
   }
 #endif
-
+  
   scratch_end(scratch);
   return module_valid != 0;
 }
@@ -2571,17 +2571,17 @@ rb_emit_voff2line(Arena *arena, RDI_Parsed *rdi, CmdLine *cmdline, String8List *
 {
   if (lane_idx() == 0) {
     Temp scratch = scratch_begin(&arena, 1);
-
+    
     U64 voff = 0;
     {
       String8 voff_str = cmd_line_string(cmdline, s("voff"));
       try_u64_from_str8_c_rules(voff_str, &voff);
       log_infof("User specified \"%S\" as virtual offset; parsed as 0x%I64x", voff_str, voff);
     }
-
+    
     RDI_Line        line     = rdi_line_from_voff(rdi, voff);
     RDI_SourceFile *src_file = rdi_element_from_name_idx(rdi, SourceFiles, line.file_idx);
-
+    
     RDI_Scope *voff_scope = rdi_scope_from_voff(rdi, voff);
     for (RDI_Scope *scope = voff_scope, *null_scope = rdi_element_from_name_idx(rdi, Scopes, 0);
          scope != 0 && scope != null_scope;
@@ -2603,10 +2603,10 @@ rb_emit_voff2line(Arena *arena, RDI_Parsed *rdi, CmdLine *cmdline, String8List *
         }
       }
     }
-
+    
     String8 path = str8_from_rdi_path_node_idx(scratch.arena, rdi, src_file->file_path_node_idx);
     str8_list_pushf(arena, out_blobs, "%S:%u\n", path, line.line_num);
-
+    
     scratch_end(scratch);
   }
 }
@@ -2615,7 +2615,7 @@ internal B32
 rb_emit_dump(Arena *arena, CmdLine *cmdline, RB_FileList input_files, String8List *out_blobs)
 {
   B32 deterministic = cmd_line_has_flag(cmdline, s("deterministic"));
-
+  
   // unpack dump subset flags
   RDI_DumpSubsetFlags rdi_dump_subset_flags = RDI_DumpSubsetFlag_All;
   DW_SectionFlags     dw_dump_subset_flags  = DW_SectionFlag_All;
@@ -2659,7 +2659,7 @@ rb_emit_dump(Arena *arena, CmdLine *cmdline, RB_FileList input_files, String8Lis
 #undef X
     }
   }
-
+  
   // dump input files in order
   B32 ok = 1;
   for EachNode(n, RB_FileNode, input_files.first) {
@@ -2668,7 +2668,7 @@ rb_emit_dump(Arena *arena, CmdLine *cmdline, RB_FileList input_files, String8Lis
       str8_list_pushf(arena, out_blobs, "// %S (%S)\n\n", f->path, rb_file_format_display_name_table[f->format]);
     }
     lane_sync();
-
+    
     Arch    arch               = Arch_Null;
     DW_Raw  dw                 = {0};
     U64     eh_frame_hdr_vaddr = 0;
@@ -2676,80 +2676,80 @@ rb_emit_dump(Arena *arena, CmdLine *cmdline, RB_FileList input_files, String8Lis
     String8 eh_frame_hdr       = {0};
     String8 eh_frame           = {0};
     switch (f->format) {
-    case RB_FileFormat_PE: {
-      arch = f->pe.arch;
-      if (f->format_flags & RB_FileFormatFlag_HasDWARF) {
-        String8             raw_sections  = str8_substr(f->data, f->pe.section_table_range);
-        U64                 section_count = raw_sections.size / sizeof(COFF_SectionHeader);
-        COFF_SectionHeader *section_table = (COFF_SectionHeader *)raw_sections.str;
-        String8             string_table  = str8_substr(f->data, f->pe.string_table_range);
+      case RB_FileFormat_PE: {
+        arch = f->pe.arch;
+        if (f->format_flags & RB_FileFormatFlag_HasDWARF) {
+          String8             raw_sections  = str8_substr(f->data, f->pe.section_table_range);
+          U64                 section_count = raw_sections.size / sizeof(COFF_SectionHeader);
+          COFF_SectionHeader *section_table = (COFF_SectionHeader *)raw_sections.str;
+          String8             string_table  = str8_substr(f->data, f->pe.string_table_range);
+          dw = dw_raw_from_coff_section_table(arena, f->data, string_table, section_count, section_table);
+        }
+      } break;
+      
+      case RB_FileFormat_ELF: {
+        arch = arch_from_elf_machine(f->elf.hdr.e_machine);
+        for EachIndex(sect_idx, f->elf.hdr.e_shnum) {
+          ELF_Shdr64 *shdr = &f->elf.shdrs.v[sect_idx];
+          String8     name = elf_name_from_shdr64(f->data, &f->elf, shdr);
+          if (str8_match(name, s(".eh_frame_hdr"), 0)) {
+            eh_frame_hdr       = str8_substr(f->data, r1u64s(shdr->sh_offset, shdr->sh_size));
+            eh_frame_hdr_vaddr = shdr->sh_addr;
+          } else if (str8_match(name, s(".eh_frame"), 0)) {
+            eh_frame       = str8_substr(f->data, r1u64s(shdr->sh_offset, shdr->sh_size));
+            eh_frame_vaddr = shdr->sh_addr;
+          }
+        }
+        if (f->format_flags & RB_FileFormatFlag_HasDWARF) {
+          DW_Raw *shared_raw = 0;
+          if (lane_idx() == 0) {
+            shared_raw  = push_array(arena, DW_Raw, 1);
+            *shared_raw = dw_raw_from_elf_bin(arena, f->data, &f->elf);
+          }
+          lane_sync_u64(&shared_raw, 0);
+          dw = *shared_raw;
+        }
+        if (lane_idx() == 0) {
+          String8List elf_strings = elf_dump(arena, f->data, elf_dump_subset_flags);
+          str8_list_concat_in_place(out_blobs, &elf_strings);
+        }
+      } break;
+      
+      case RB_FileFormat_Macho: {
+        arch = f->macho.arch;
+        dw   = dw_raw_from_macho_bin(f->data, &f->macho);
+      } break;
+      
+      case RB_FileFormat_COFF_OBJ:
+      case RB_FileFormat_COFF_BigOBJ: {
+        COFF_FileHeaderInfo coff_obj      = coff_file_header_info_from_data(f->data);
+        String8             string_table  = str8_substr(f->data, coff_obj.string_table_range);
+        U64                 section_count = coff_obj.section_count_no_null;
+        COFF_SectionHeader *section_table = (COFF_SectionHeader *)str8_substr(f->data, coff_obj.section_table_range).str;
         dw = dw_raw_from_coff_section_table(arena, f->data, string_table, section_count, section_table);
-      }
-    } break;
-
-    case RB_FileFormat_ELF: {
-      arch = arch_from_elf_machine(f->elf.hdr.e_machine);
-      for EachIndex(sect_idx, f->elf.hdr.e_shnum) {
-        ELF_Shdr64 *shdr = &f->elf.shdrs.v[sect_idx];
-        String8     name = elf_name_from_shdr64(f->data, &f->elf, shdr);
-        if (str8_match(name, s(".eh_frame_hdr"), 0)) {
-          eh_frame_hdr       = str8_substr(f->data, r1u64s(shdr->sh_offset, shdr->sh_size));
-          eh_frame_hdr_vaddr = shdr->sh_addr;
-        } else if (str8_match(name, s(".eh_frame"), 0)) {
-          eh_frame       = str8_substr(f->data, r1u64s(shdr->sh_offset, shdr->sh_size));
-          eh_frame_vaddr = shdr->sh_addr;
+      } break;
+      
+      case RB_FileFormat_RDI: {
+        RDI_Parsed      rdi        = {0};
+        B32             decompress = (rdi_dump_subset_flags & ~RDI_DumpSubsetFlag_DataSections) != 0;
+        RDI_ParseStatus rdi_status = rb_rdi_parse_and_decompress(arena, f->data, decompress, &rdi);
+        if (rdi_status == RDI_ParseStatus_Good) {
+          String8List dump = rdi_dump_list_from_parsed(arena, &rdi, rdi_dump_subset_flags);
+          if (lane_idx() == 0) {
+            str8_list_concat_in_place(out_blobs, &dump);
+          }
+        } else {
+          if (lane_idx() == 0) {
+            log_user_errorf("RDI parse failure: %S\n", rb_string_from_rdi_parse_status(rdi_status));
+          }
+          ok = 0;
+          goto done;
         }
-      }
-      if (f->format_flags & RB_FileFormatFlag_HasDWARF) {
-        DW_Raw *shared_raw = 0;
-        if (lane_idx() == 0) {
-          shared_raw  = push_array(arena, DW_Raw, 1);
-          *shared_raw = dw_raw_from_elf_bin(arena, f->data, &f->elf);
-        }
-        lane_sync_u64(&shared_raw, 0);
-        dw = *shared_raw;
-      }
-      if (lane_idx() == 0) {
-        String8List elf_strings = elf_dump(arena, f->data, elf_dump_subset_flags);
-        str8_list_concat_in_place(out_blobs, &elf_strings);
-      }
-    } break;
-
-    case RB_FileFormat_Macho: {
-      arch = f->macho.arch;
-      dw   = dw_raw_from_macho_bin(f->data, &f->macho);
-    } break;
-
-    case RB_FileFormat_COFF_OBJ:
-    case RB_FileFormat_COFF_BigOBJ: {
-      COFF_FileHeaderInfo coff_obj      = coff_file_header_info_from_data(f->data);
-      String8             string_table  = str8_substr(f->data, coff_obj.string_table_range);
-      U64                 section_count = coff_obj.section_count_no_null;
-      COFF_SectionHeader *section_table = (COFF_SectionHeader *)str8_substr(f->data, coff_obj.section_table_range).str;
-      dw = dw_raw_from_coff_section_table(arena, f->data, string_table, section_count, section_table);
-    } break;
-
-    case RB_FileFormat_RDI: {
-      RDI_Parsed      rdi        = {0};
-      B32             decompress = (rdi_dump_subset_flags & ~RDI_DumpSubsetFlag_DataSections) != 0;
-      RDI_ParseStatus rdi_status = rb_rdi_parse_and_decompress(arena, f->data, decompress, &rdi);
-      if (rdi_status == RDI_ParseStatus_Good) {
-        String8List dump = rdi_dump_list_from_parsed(arena, &rdi, rdi_dump_subset_flags);
-        if (lane_idx() == 0) {
-          str8_list_concat_in_place(out_blobs, &dump);
-        }
-      } else {
-        if (lane_idx() == 0) {
-          log_user_errorf("RDI parse failure: %S\n", rb_string_from_rdi_parse_status(rdi_status));
-        }
-        ok = 0;
-        goto done;
-      }
-    } break;
-
-    default: break;
+      } break;
+      
+      default: break;
     }
-
+    
     if (f->format_flags & RB_FileFormatFlag_HasDWARF) {
       if (lane_idx() == 0) {
         str8_list_pushf(arena, out_blobs, "\n// %S (%S) (DWARF)\n\n",
@@ -2762,7 +2762,7 @@ rb_emit_dump(Arena *arena, CmdLine *cmdline, RB_FileList input_files, String8Lis
       }
       lane_sync();
     }
-
+    
     if (f->format_flags & RB_FileFormatFlag_HasEhFrame) {
       if (lane_idx() == 0) {
         String8List dump = eh_dump_list_from_data(arena, arch, eh_frame_hdr_vaddr, eh_frame_vaddr, eh_frame_hdr, eh_frame, eh_dump_subset_flags);
@@ -2771,7 +2771,7 @@ rb_emit_dump(Arena *arena, CmdLine *cmdline, RB_FileList input_files, String8Lis
       lane_sync();
     }
   }
-
+  
   done:;
   return ok;
 }
@@ -2830,7 +2830,7 @@ internal void
 rb_entry_point(CmdLine *cmdline)
 {
   Temp scratch = scratch_begin(0, 0);
-
+  
   U64     threads_count                     = get_system_info()->logical_processor_count;
   String8 threads_count_from_cmdline_string = cmd_line_string(cmdline, str8_lit("thread_count"));
   if (threads_count_from_cmdline_string.size != 0) {
@@ -2839,7 +2839,7 @@ rb_entry_point(CmdLine *cmdline)
       threads_count = threads_count_from_cmdline;
     }
   }
-
+  
   Thread          *threads        = push_array(scratch.arena, Thread, threads_count);
   RB_ThreadParams *threads_params = push_array(scratch.arena, RB_ThreadParams, threads_count);
   Barrier          barrier        = barrier_alloc(threads_count);
@@ -2852,11 +2852,11 @@ rb_entry_point(CmdLine *cmdline)
     threads_params[idx].lane_ctx.broadcast_memory = &broadcast_val;
     threads[idx] = thread_launch(rb_thread_entry_point, &threads_params[idx]);
   }
-
+  
   for EachIndex(idx, threads_count) {
     thread_join(threads[idx], max_U64);
   }
-
+  
   scratch_end(scratch);
 }
 
@@ -2864,13 +2864,13 @@ internal void
 rb_thread_entry_point(void *p)
 {
   Temp scratch = scratch_begin(0, 0);
-
+  
   RB_ThreadParams *params           = p;
   CmdLine         *cmdline          = params->cmdline;
   LaneCtx          lctx             = params->lane_ctx;
   ThreadNameF("radbin_thread_%I64u", lctx.lane_idx);
   lane_ctx(lctx);
-
+  
   Arena *arena            = arena_alloc();
   Arena *conversion_arena = 0;
   Arena *bake_arena       = 0;
@@ -2878,10 +2878,10 @@ rb_thread_entry_point(void *p)
   Log   *log              = log_alloc();
   log_select(log);
   log_scope_begin();
-
+  
   enum { ExitCode_Ok, ExitCode_Error };
   int exit_code = ExitCode_Error;
-
+  
   //
   // Shared state
   //
@@ -2901,10 +2901,10 @@ rb_thread_entry_point(void *p)
   if (rb_shared->input_error) {
     goto exit;
   }
-
+  
   String8       output_path = cmd_line_string(cmdline, s("out"));
   RB_OutputKind output_kind = rb_output_kind_from_cmdline(cmdline, output_path);
-
+  
   //
   // Help
   //
@@ -2915,7 +2915,7 @@ rb_thread_entry_point(void *p)
     exit_code = ExitCode_Error;
     goto exit;
   }
-
+  
   //
   // Load inputs
   //
@@ -2928,511 +2928,511 @@ rb_thread_entry_point(void *p)
   if (rb_shared->input_error) {
     goto exit;
   }
-
+  
   //
   // Run selected tool
   //
   String8List output_blobs = {0};
   switch (output_kind) {
-  default: InvalidPath;
-
-  case RB_OutputKind_RDI:
-  case RB_OutputKind_Breakpad:
-  case RB_OutputKind_Stripped:
-  case RB_OutputKind_VOff2Line: {
-    if (output_kind == RB_OutputKind_Stripped && input_files_from_format_table[RB_FileFormat_RDI].count != 0) {
-      if (lane_idx() == 0) {
-        log_user_errorf("--stripped does not support existing RDI inputs; provide native debug information instead.\n");
-      }
-      goto exit;
-    }
-
-    B32          breakpad_subset           = output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_Stripped;
-    String8      breakpad_strip_prefix     = cmd_line_string(cmdline, s("breakpad_strip_path_prefix"));
-    String8      breakpad_module_name      = cmd_line_string(cmdline, s("breakpad_module_name"));
-    B32          breakpad_multiple_symbols = cmd_line_has_flag(cmdline, s("breakpad_multiple_symbols"));
-    B32          breakpad_inlines          = cmd_line_has_flag(cmdline, s("breakpad_inlines"));
-    B32          breakpad_fix_path_case    = cmd_line_has_flag(cmdline, s("breakpad_fix_path_case"));
-    String8Array breakpad_remap_from       = {0};
-    String8Array breakpad_remap_to         = {0};
-    if (output_kind == RB_OutputKind_Breakpad) {
-      String8 remap_error = {0};
-      if ( ! rb_parse_breakpad_path_remaps(arena, cmdline, &breakpad_remap_from, &breakpad_remap_to, &remap_error)) {
+    default: InvalidPath;
+    
+    case RB_OutputKind_RDI:
+    case RB_OutputKind_Breakpad:
+    case RB_OutputKind_Stripped:
+    case RB_OutputKind_VOff2Line: {
+      if (output_kind == RB_OutputKind_Stripped && input_files_from_format_table[RB_FileFormat_RDI].count != 0) {
         if (lane_idx() == 0) {
-          log_user_errorf("%S\n", remap_error);
+          log_user_errorf("--stripped does not support existing RDI inputs; provide native debug information instead.\n");
         }
         goto exit;
       }
-      if (cmd_line_has_flag(cmdline, s("breakpad_strip_path_prefix")) && breakpad_strip_prefix.size == 0) {
-        if (lane_idx() == 0) {
-          log_user_errorf("--breakpad_strip_path_prefix requires a nonempty directory prefix.\n");
-        }
-        goto exit;
-      }
-      if (cmd_line_has_flag(cmdline, s("breakpad_module_name"))) {
-        B32 valid_module_name = breakpad_module_name.size != 0;
-        for EachIndex(i, breakpad_module_name.size) {
-          U8 ch = breakpad_module_name.str[i];
-          if (ch < 0x20 || ch == 0x7f || char_is_slash(ch)) {
-            valid_module_name = 0;
-            break;
-          }
-        }
-        if ( ! valid_module_name) {
+      
+      B32          breakpad_subset           = output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_Stripped;
+      String8      breakpad_strip_prefix     = cmd_line_string(cmdline, s("breakpad_strip_path_prefix"));
+      String8      breakpad_module_name      = cmd_line_string(cmdline, s("breakpad_module_name"));
+      B32          breakpad_multiple_symbols = cmd_line_has_flag(cmdline, s("breakpad_multiple_symbols"));
+      B32          breakpad_inlines          = cmd_line_has_flag(cmdline, s("breakpad_inlines"));
+      B32          breakpad_fix_path_case    = cmd_line_has_flag(cmdline, s("breakpad_fix_path_case"));
+      String8Array breakpad_remap_from       = {0};
+      String8Array breakpad_remap_to         = {0};
+      if (output_kind == RB_OutputKind_Breakpad) {
+        String8 remap_error = {0};
+        if ( ! rb_parse_breakpad_path_remaps(arena, cmdline, &breakpad_remap_from, &breakpad_remap_to, &remap_error)) {
           if (lane_idx() == 0) {
-            log_user_errorf("--breakpad_module_name requires a nonempty module name without slashes or control characters.\n");
+            log_user_errorf("%S\n", remap_error);
           }
           goto exit;
         }
-      }
-    }
-
-    // unpack subset flags
-    RDIM_SubsetFlags subset_flags = ~0;
-    switch (output_kind) {
-    default: InvalidPath;
-    case RB_OutputKind_RDI: {
-      String8List only_names = cmd_line_strings(cmdline, s("only"));
-      if (only_names.node_count != 0) {
-        subset_flags = 0;
-      }
-      for EachNode(n, String8Node, only_names.first) {
-#define X(name, name_lower) if (str8_match(n->string, s(#name_lower), 0)) { subset_flags |= RDIM_SubsetFlag_##name; continue; }
-#define Y(name, name_lower) X(name, name_lower)
-        RDIM_Subset_XList
-#undef X
-#undef Y
-      }
-      String8List omit_names = cmd_line_strings(cmdline, s("omit"));
-      for EachNode(n, String8Node, omit_names.first) {
-#define X(name, name_lower) if (str8_match(n->string, s(#name_lower), 0)) { subset_flags &= ~RDIM_SubsetFlag_##name; continue; }
-#define Y(name, name_lower) X(name, name_lower)
-        RDIM_Subset_XList
-#undef X
-#undef Y
-      }
-    } break;
-    case RB_OutputKind_Breakpad: {
-      subset_flags = (RDIM_SubsetFlag_Units|RDIM_SubsetFlag_Procedures|RDIM_SubsetFlag_LineInfo|RDIM_SubsetFlag_Namespaces);
-      if (breakpad_inlines) {
-        subset_flags |= (RDIM_SubsetFlag_Scopes|RDIM_SubsetFlag_InlineLineInfo);
-      }
-    } break;
-    case RB_OutputKind_Stripped: {
-      subset_flags = (RDIM_SubsetFlag_Units|RDIM_SubsetFlag_Procedures|RDIM_SubsetFlag_LineInfo|RDIM_SubsetFlag_InlineLineInfo|RDIM_SubsetFlag_Namespaces);
-    } break;
-    case RB_OutputKind_VOff2Line: {
-      subset_flags = (RDIM_SubsetFlag_Units|RDIM_SubsetFlag_LineInfo|RDIM_SubsetFlag_InlineLineInfo|RDIM_SubsetFlag_Procedures);
-    } break;
-    }
-
-    // mixed native/RDI conversion is unsupported; otherwise a single RDI can
-    // be silently ignored instead of being decoded and checked
-    U64 rdi_input_count = input_files_from_format_table[RB_FileFormat_RDI].count;
-    if (rdi_input_count != 0 && rdi_input_count != input_files.count) {
-      if (lane_idx() == 0) {
-        log_user_errorf("RDI inputs cannot be mixed with native inputs for conversion.\n");
-      }
-      goto exit;
-    }
-
-    // validate every RDI input before any joining/conversion work begins
-    U64 rdi_inputs_valid = 1;
-    if (lane_idx() == 0) {
-      for EachNode(n, RB_FileNode, input_files_from_format_table[RB_FileFormat_RDI].first) {
-        RDI_Parsed      rdi    = {0};
-        RDI_ParseStatus status = rdi_parse(n->v->data.str, n->v->data.size, &rdi);
-        if (status != RDI_ParseStatus_Good) {
-          log_user_errorf("RDI parse failure for %S (%S)\n", n->v->path, rb_string_from_rdi_parse_status(status));
-          rdi_inputs_valid = 0;
-        }
-      }
-    }
-    lane_sync_u64(&rdi_inputs_valid, 0);
-    if ( ! rdi_inputs_valid) {
-      goto exit;
-    }
-
-    // select exe/dbg inputs up front for converters and Breakpad
-    B32               force    = cmd_line_has_flag(cmdline, s("force"));
-    RB_SelectedInputs selected = rb_select_inputs(input_files_from_format_table, breakpad_subset, force);
-    if (selected.error.size != 0) {
-      if (lane_idx() == 0) {
-        log_user_errorf("%S", selected.error);
-      }
-      goto exit;
-    }
-
-    // warn about explicit inputs that are not used by the conversion
-    if (lane_idx() == 0) {
-      B32 using_rdi = rdi_input_count != 0;
-      for EachNode(n, RB_FileNode, input_files.first) {
-        RB_File *f = n->v;
-        if ( ! (f->format_flags & RB_FileFormatFlag_Explicit)) { continue; }
-        B32 used = f == selected.exe || f == selected.dbg || (using_rdi && f->format == RB_FileFormat_RDI);
-        if ( ! used) {
-          fprintf(stderr, "warning: unused input file '%.*s'\n", str8_varg(f->path));
-        }
-      }
-    }
-
-    // loose conversion objects are needed only until all lanes finish baking
-    conversion_arena = arena_alloc();
-
-    // convert inputs to RDI info
-    B32                  convert_done          = 0;
-    RDIM_BakeParams      pdb_bake_params       = {0};
-    RDIM_BakeParams      dwarf_bake_params     = {0};
-    RDIM_BakeParamsNode *first_rdi_bake_params = 0;
-    RDIM_BakeParamsNode *last_rdi_bake_params  = 0;
-    {
-      // DWARF Converter (PE / ELF / Mach-O)
-      B32 convert_dwarf = selected.exe != 0 &&
-                          ((selected.exe->format == RB_FileFormat_PE && (selected.exe->format_flags & RB_FileFormatFlag_HasDWARF)) ||
-                           (selected.exe->format == RB_FileFormat_ELF && selected.dbg != 0 && selected.dbg->format == RB_FileFormat_ELF) ||
-                           (selected.exe->format == RB_FileFormat_Macho && selected.dbg != 0 && selected.dbg->format == RB_FileFormat_Macho));
-      if (convert_dwarf) {
-        RB_File           *exe_file             = selected.exe;
-        RB_File           *dbg_file             = selected.exe->format == RB_FileFormat_PE ? selected.exe : selected.dbg;
-        D2R_ConvertParams *dwarf_convert_params = 0;
-        String8            image_name           = exe_file->archive_member.size != 0 ? str8_skip_last_slash(exe_file->archive_member) : exe_file->path;
-        if (lane_idx() == 0) {
-          dwarf_convert_params = push_array(conversion_arena, D2R_ConvertParams, 1);
-          dwarf_convert_params->exe_name           = image_name;
-          dwarf_convert_params->exe_data           = exe_file->data;
-          dwarf_convert_params->subset_flags       = subset_flags;
-          dwarf_convert_params->deterministic      = cmd_line_has_flag(cmdline, s("deterministic"));
-          dwarf_convert_params->skip_exe_hash      = breakpad_subset;
-          dwarf_convert_params->single_symbol_name = breakpad_subset;
-          dwarf_convert_params->fold_inlined_lines = output_kind == RB_OutputKind_Breakpad;
-
-          switch (exe_file->format) {
-          case RB_FileFormat_PE: {
-            log_infof("PEs w/ DWARF specified; converting DWARF data to RDI\n");
-
-            PE_BinInfo          bin           = exe_file->pe;
-            String8             raw_sections  = str8_substr(exe_file->data, bin.section_table_range);
-            COFF_SectionHeader *section_table = str8_deserial_get_raw_ptr(raw_sections, 0, sizeof(COFF_SectionHeader)*bin.section_count);
-            String8             string_table  = str8_substr(exe_file->data, bin.string_table_range);
-            dwarf_convert_params->arch            = bin.arch;
-            dwarf_convert_params->base_vaddr      = bin.image_base;
-            dwarf_convert_params->raw             = dw_raw_from_coff_section_table(conversion_arena, exe_file->data, string_table, bin.section_count, section_table);
-            dwarf_convert_params->path_style      = PathStyle_WindowsAbsolute;
-            dwarf_convert_params->binary_sections = c2r_rdi_binary_sections_from_coff_sections(conversion_arena, exe_file->data, string_table, bin.section_count, section_table);
-          } break;
-          case RB_FileFormat_ELF: {
-            log_infof("ELFs specified; converting DWARF data to RDI\n");
-
-            ELF_Bin *dbg_bin = &dbg_file->elf;
-            dwarf_convert_params->arch            = arch_from_elf_machine(dbg_bin->hdr.e_machine);
-            dwarf_convert_params->base_vaddr      = elf_base_addr_from_bin(dbg_bin);
-            dwarf_convert_params->raw             = dw_raw_from_elf_bin(conversion_arena, dbg_file->data, dbg_bin);
-            dwarf_convert_params->path_style      = PathStyle_UnixAbsolute;
-            dwarf_convert_params->binary_sections = e2r_rdi_binary_sections_from_elf_section_table(conversion_arena, dbg_file->data, dbg_bin, &dbg_bin->shdrs);
-          } break;
-          case RB_FileFormat_Macho: {
-            log_infof("Mach-O specified; converting DWARF data to RDI\n");
-
-            MACHO_Bin *dbg_bin = &dbg_file->macho;
-            dwarf_convert_params->arch            = dbg_bin->arch;
-            dwarf_convert_params->base_vaddr      = dbg_bin->base_vaddr;
-            dwarf_convert_params->raw             = dw_raw_from_macho_bin(dbg_file->data, dbg_bin);
-            dwarf_convert_params->path_style      = PathStyle_UnixAbsolute;
-            dwarf_convert_params->binary_sections = m2r_rdi_binary_section_from_macho_sections(conversion_arena, dbg_bin);
-          } break;
-          default: InvalidPath;
+        if (cmd_line_has_flag(cmdline, s("breakpad_strip_path_prefix")) && breakpad_strip_prefix.size == 0) {
+          if (lane_idx() == 0) {
+            log_user_errorf("--breakpad_strip_path_prefix requires a nonempty directory prefix.\n");
           }
+          goto exit;
         }
-        lane_sync_u64(&dwarf_convert_params, 0);
-
-        ProfScope("Convert DWARF") dwarf_bake_params = d2r_convert(conversion_arena, dwarf_convert_params);
-        convert_done = 1;
-      }
-
-      // PDB Converter
-      if (selected.dbg != 0 && selected.dbg->format == RB_FileFormat_PDB) {
-        log_infof("PDBs specified; converting PDB data to RDI\n");
-
-        RB_File *exe_file = selected.exe != 0 ? selected.exe : &rb_file_nil;
-        RB_File *pdb_file = selected.dbg;
-
-        P2R_ConvertParams pdb_convert_params = {
-          .input_pdb_name     = pdb_file->path,
-          .input_exe_name     = exe_file->path,
-          .input_pdb_data     = pdb_file->data,
-          .input_exe_data     = exe_file->data,
-          .subset_flags       = subset_flags,
-          .deterministic      = cmd_line_has_flag(cmdline, s("deterministic")),
-          .single_symbol_name = breakpad_subset,
-        };
-        ProfScope("Convert PDB") pdb_bake_params = p2r_convert2(conversion_arena, &pdb_convert_params);
-        convert_done = 1;
-      }
-
-      // RDI joining
-      if (rdi_input_count > 1) {
-        convert_done = 1;
-        log_infof("RDIs specified; joining RDIs\n");
-
-        RDI_Parsed *rdis = 0;
-        if (lane_idx() == 0) {
-          rdis = push_array(conversion_arena, RDI_Parsed, rdi_input_count);
-          U64 rdi_idx = 0;
-          for EachNode(n, RB_FileNode, input_files_from_format_table[RB_FileFormat_RDI].first) {
-            RB_File         *f          = n->v;
-            RDI_Parsed      *rdi        = &rdis[rdi_idx++];
-            RDI_ParseStatus  rdi_status = rb_rdi_parse_and_decompress(conversion_arena, f->data, 1, rdi);
-            if (rdi_status != RDI_ParseStatus_Good) {
-              *rdi             = rdi_parsed_nil;
-              rdi_inputs_valid = 0;
-              log_user_errorf("RDI parse/decompression failure for %S (%S)\n", f->path, rb_string_from_rdi_parse_status(rdi_status));
+        if (cmd_line_has_flag(cmdline, s("breakpad_module_name"))) {
+          B32 valid_module_name = breakpad_module_name.size != 0;
+          for EachIndex(i, breakpad_module_name.size) {
+            U8 ch = breakpad_module_name.str[i];
+            if (ch < 0x20 || ch == 0x7f || char_is_slash(ch)) {
+              valid_module_name = 0;
+              break;
             }
           }
-        }
-        lane_sync_u64(&rdis, 0);
-        lane_sync_u64(&rdi_inputs_valid, 0);
-
-        if (rdi_inputs_valid) {
-          for EachIndex(rdi_idx, rdi_input_count) {
-            RDIM_BakeParamsNode *n = push_array(conversion_arena, RDIM_BakeParamsNode, 1);
-            n->v = rdim_loose_from_rdi(conversion_arena, subset_flags, &rdis[rdi_idx]);
-            SLLQueuePush(first_rdi_bake_params, last_rdi_bake_params, n);
+          if ( ! valid_module_name) {
+            if (lane_idx() == 0) {
+              log_user_errorf("--breakpad_module_name requires a nonempty module name without slashes or control characters.\n");
+            }
+            goto exit;
           }
         }
       }
-    }
-    lane_sync();
-    if ( ! rdi_inputs_valid) {
-      goto exit;
-    }
-
-    // no output path? -> pick one based on input files
-    if (output_path.size == 0) {
-      RB_FileFormat priority[]         = {RB_FileFormat_PDB, RB_FileFormat_PE, RB_FileFormat_ELF, RB_FileFormat_Macho, RB_FileFormat_RDI};
-      String8       output_path__noext = {0};
-      for EachElement(idx, priority) {
-        RB_File *f = rb_file_list_first(&input_files_from_format_table[priority[idx]]);
-        if (f->path.size != 0) {
-          output_path__noext = str8_chop_last_dot(f->path);
-          if (f->archive_member.size != 0) {
-            output_path__noext = str8_chop_last_dot(output_path__noext);
-          }
-          break;
-        }
-      }
+      
+      // unpack subset flags
+      RDIM_SubsetFlags subset_flags = ~0;
       switch (output_kind) {
-      default: break;
-      case RB_OutputKind_RDI:
-      case RB_OutputKind_Stripped: { output_path = str8f(arena, "%S.rdi",  output_path__noext); } break;
-      case RB_OutputKind_Breakpad: { output_path = str8f(arena, "%S.psym", output_path__noext); } break;
+        default: InvalidPath;
+        case RB_OutputKind_RDI: {
+          String8List only_names = cmd_line_strings(cmdline, s("only"));
+          if (only_names.node_count != 0) {
+            subset_flags = 0;
+          }
+          for EachNode(n, String8Node, only_names.first) {
+#define X(name, name_lower) if (str8_match(n->string, s(#name_lower), 0)) { subset_flags |= RDIM_SubsetFlag_##name; continue; }
+#define Y(name, name_lower) X(name, name_lower)
+            RDIM_Subset_XList
+#undef X
+#undef Y
+          }
+          String8List omit_names = cmd_line_strings(cmdline, s("omit"));
+          for EachNode(n, String8Node, omit_names.first) {
+#define X(name, name_lower) if (str8_match(n->string, s(#name_lower), 0)) { subset_flags &= ~RDIM_SubsetFlag_##name; continue; }
+#define Y(name, name_lower) X(name, name_lower)
+            RDIM_Subset_XList
+#undef X
+#undef Y
+          }
+        } break;
+        case RB_OutputKind_Breakpad: {
+          subset_flags = (RDIM_SubsetFlag_Units|RDIM_SubsetFlag_Procedures|RDIM_SubsetFlag_LineInfo|RDIM_SubsetFlag_Namespaces);
+          if (breakpad_inlines) {
+            subset_flags |= (RDIM_SubsetFlag_Scopes|RDIM_SubsetFlag_InlineLineInfo);
+          }
+        } break;
+        case RB_OutputKind_Stripped: {
+          subset_flags = (RDIM_SubsetFlag_Units|RDIM_SubsetFlag_Procedures|RDIM_SubsetFlag_LineInfo|RDIM_SubsetFlag_InlineLineInfo|RDIM_SubsetFlag_Namespaces);
+        } break;
+        case RB_OutputKind_VOff2Line: {
+          subset_flags = (RDIM_SubsetFlag_Units|RDIM_SubsetFlag_LineInfo|RDIM_SubsetFlag_InlineLineInfo|RDIM_SubsetFlag_Procedures);
+        } break;
       }
-    }
-
-    // single RDI passthrough
-    B32 noop_conversion = input_files.count == 1 && rb_file_list_first(&input_files)->format == RB_FileFormat_RDI;
-    if (noop_conversion) {
-      convert_done = 1;
-      log_infof("Single RDI specified; passing through (skipping conversion)");
-    }
-
-    if ( ! convert_done) {
-      if (lane_idx() == 0) {
-        log_user_errorf("Could not load debug info from the specified inputs. You must provide a valid PDB file, a PE/ELF/Mach-O file with DWARF debug info, or RDI file(s).");
+      
+      // mixed native/RDI conversion is unsupported; otherwise a single RDI can
+      // be silently ignored instead of being decoded and checked
+      U64 rdi_input_count = input_files_from_format_table[RB_FileFormat_RDI].count;
+      if (rdi_input_count != 0 && rdi_input_count != input_files.count) {
+        if (lane_idx() == 0) {
+          log_user_errorf("RDI inputs cannot be mixed with native inputs for conversion.\n");
+        }
+        goto exit;
       }
-      goto exit;
-    }
-
-    // bake & serialize (or unpack single RDI passthrough)
-    bake_arena = arena_alloc();
-    RDIM_SerializedSectionBundle *serialized_section_bundle = 0;
-    if (noop_conversion) {
+      
+      // validate every RDI input before any joining/conversion work begins
+      U64 rdi_inputs_valid = 1;
       if (lane_idx() == 0) {
-        serialized_section_bundle = push_array(arena, RDIM_SerializedSectionBundle, 1);
-        RB_File         *f          = rb_file_list_first(&input_files);
-        RDI_Parsed       rdi        = {0};
-        RDI_ParseStatus  rdi_status = rb_rdi_parse_and_decompress(bake_arena, f->data, 1, &rdi);
-        if (rdi_status != RDI_ParseStatus_Good) {
-          rdi_inputs_valid = 0;
-          log_user_errorf("RDI parse/decompression failure for %S (%S)\n", f->path, rb_string_from_rdi_parse_status(rdi_status));
-        } else {
-          for EachIndex(idx, Min(rdi.sections_count, RDI_SectionKind_COUNT)) {
-            serialized_section_bundle->sections[idx] = rdim_serialized_section_make_unpacked(rdi.raw_data + rdi.sections[idx].off, rdi.sections[idx].unpacked_size);
+        for EachNode(n, RB_FileNode, input_files_from_format_table[RB_FileFormat_RDI].first) {
+          RDI_Parsed      rdi    = {0};
+          RDI_ParseStatus status = rdi_parse(n->v->data.str, n->v->data.size, &rdi);
+          if (status != RDI_ParseStatus_Good) {
+            log_user_errorf("RDI parse failure for %S (%S)\n", n->v->path, rb_string_from_rdi_parse_status(status));
+            rdi_inputs_valid = 0;
           }
         }
       }
-      lane_sync_u64(&serialized_section_bundle, 0);
       lane_sync_u64(&rdi_inputs_valid, 0);
       if ( ! rdi_inputs_valid) {
         goto exit;
       }
-    } else {
-      RDIM_BakeParams *bake_params = 0;
+      
+      // select exe/dbg inputs up front for converters and Breakpad
+      B32               force    = cmd_line_has_flag(cmdline, s("force"));
+      RB_SelectedInputs selected = rb_select_inputs(input_files_from_format_table, breakpad_subset, force);
+      if (selected.error.size != 0) {
+        if (lane_idx() == 0) {
+          log_user_errorf("%S", selected.error);
+        }
+        goto exit;
+      }
+      
+      // warn about explicit inputs that are not used by the conversion
       if (lane_idx() == 0) {
-        bake_params = push_array(conversion_arena, RDIM_BakeParams, 1);
-        rdim_bake_params_concat_in_place(bake_params, &pdb_bake_params);
-        rdim_bake_params_concat_in_place(bake_params, &dwarf_bake_params);
-        for EachNode(n, RDIM_BakeParamsNode, first_rdi_bake_params) {
-          rdim_bake_params_concat_in_place(bake_params, &n->v);
+        B32 using_rdi = rdi_input_count != 0;
+        for EachNode(n, RB_FileNode, input_files.first) {
+          RB_File *f = n->v;
+          if ( ! (f->format_flags & RB_FileFormatFlag_Explicit)) { continue; }
+          B32 used = f == selected.exe || f == selected.dbg || (using_rdi && f->format == RB_FileFormat_RDI);
+          if ( ! used) {
+            fprintf(stderr, "warning: unused input file '%.*s'\n", str8_varg(f->path));
+          }
         }
-        bake_params->skip_scope_vmap = (output_kind == RB_OutputKind_Breakpad);
       }
-      lane_sync_u64(&bake_params, 0);
-
-      RDIM_BakeResults bake_results = {0};
-      ProfScope("bake") {
-        bake_results = rdim_bake(bake_arena, bake_params);
+      
+      // loose conversion objects are needed only until all lanes finish baking
+      conversion_arena = arena_alloc();
+      
+      // convert inputs to RDI info
+      B32                  convert_done          = 0;
+      RDIM_BakeParams      pdb_bake_params       = {0};
+      RDIM_BakeParams      dwarf_bake_params     = {0};
+      RDIM_BakeParamsNode *first_rdi_bake_params = 0;
+      RDIM_BakeParamsNode *last_rdi_bake_params  = 0;
+      {
+        // DWARF Converter (PE / ELF / Mach-O)
+        B32 convert_dwarf = selected.exe != 0 &&
+        ((selected.exe->format == RB_FileFormat_PE && (selected.exe->format_flags & RB_FileFormatFlag_HasDWARF)) ||
+         (selected.exe->format == RB_FileFormat_ELF && selected.dbg != 0 && selected.dbg->format == RB_FileFormat_ELF) ||
+         (selected.exe->format == RB_FileFormat_Macho && selected.dbg != 0 && selected.dbg->format == RB_FileFormat_Macho));
+        if (convert_dwarf) {
+          RB_File           *exe_file             = selected.exe;
+          RB_File           *dbg_file             = selected.exe->format == RB_FileFormat_PE ? selected.exe : selected.dbg;
+          D2R_ConvertParams *dwarf_convert_params = 0;
+          String8            image_name           = exe_file->archive_member.size != 0 ? str8_skip_last_slash(exe_file->archive_member) : exe_file->path;
+          if (lane_idx() == 0) {
+            dwarf_convert_params = push_array(conversion_arena, D2R_ConvertParams, 1);
+            dwarf_convert_params->exe_name           = image_name;
+            dwarf_convert_params->exe_data           = exe_file->data;
+            dwarf_convert_params->subset_flags       = subset_flags;
+            dwarf_convert_params->deterministic      = cmd_line_has_flag(cmdline, s("deterministic"));
+            dwarf_convert_params->skip_exe_hash      = breakpad_subset;
+            dwarf_convert_params->single_symbol_name = breakpad_subset;
+            dwarf_convert_params->fold_inlined_lines = output_kind == RB_OutputKind_Breakpad;
+            
+            switch (exe_file->format) {
+              case RB_FileFormat_PE: {
+                log_infof("PEs w/ DWARF specified; converting DWARF data to RDI\n");
+                
+                PE_BinInfo          bin           = exe_file->pe;
+                String8             raw_sections  = str8_substr(exe_file->data, bin.section_table_range);
+                COFF_SectionHeader *section_table = str8_deserial_get_raw_ptr(raw_sections, 0, sizeof(COFF_SectionHeader)*bin.section_count);
+                String8             string_table  = str8_substr(exe_file->data, bin.string_table_range);
+                dwarf_convert_params->arch            = bin.arch;
+                dwarf_convert_params->base_vaddr      = bin.image_base;
+                dwarf_convert_params->raw             = dw_raw_from_coff_section_table(conversion_arena, exe_file->data, string_table, bin.section_count, section_table);
+                dwarf_convert_params->path_style      = PathStyle_WindowsAbsolute;
+                dwarf_convert_params->binary_sections = c2r_rdi_binary_sections_from_coff_sections(conversion_arena, exe_file->data, string_table, bin.section_count, section_table);
+              } break;
+              case RB_FileFormat_ELF: {
+                log_infof("ELFs specified; converting DWARF data to RDI\n");
+                
+                ELF_Bin *dbg_bin = &dbg_file->elf;
+                dwarf_convert_params->arch            = arch_from_elf_machine(dbg_bin->hdr.e_machine);
+                dwarf_convert_params->base_vaddr      = elf_base_addr_from_bin(dbg_bin);
+                dwarf_convert_params->raw             = dw_raw_from_elf_bin(conversion_arena, dbg_file->data, dbg_bin);
+                dwarf_convert_params->path_style      = PathStyle_UnixAbsolute;
+                dwarf_convert_params->binary_sections = e2r_rdi_binary_sections_from_elf_section_table(conversion_arena, dbg_file->data, dbg_bin, &dbg_bin->shdrs);
+              } break;
+              case RB_FileFormat_Macho: {
+                log_infof("Mach-O specified; converting DWARF data to RDI\n");
+                
+                MACHO_Bin *dbg_bin = &dbg_file->macho;
+                dwarf_convert_params->arch            = dbg_bin->arch;
+                dwarf_convert_params->base_vaddr      = dbg_bin->base_vaddr;
+                dwarf_convert_params->raw             = dw_raw_from_macho_bin(dbg_file->data, dbg_bin);
+                dwarf_convert_params->path_style      = PathStyle_UnixAbsolute;
+                dwarf_convert_params->binary_sections = m2r_rdi_binary_section_from_macho_sections(conversion_arena, dbg_bin);
+              } break;
+              default: InvalidPath;
+            }
+          }
+          lane_sync_u64(&dwarf_convert_params, 0);
+          
+          ProfScope("Convert DWARF") dwarf_bake_params = d2r_convert(conversion_arena, dwarf_convert_params);
+          convert_done = 1;
+        }
+        
+        // PDB Converter
+        if (selected.dbg != 0 && selected.dbg->format == RB_FileFormat_PDB) {
+          log_infof("PDBs specified; converting PDB data to RDI\n");
+          
+          RB_File *exe_file = selected.exe != 0 ? selected.exe : &rb_file_nil;
+          RB_File *pdb_file = selected.dbg;
+          
+          P2R_ConvertParams pdb_convert_params = {
+            .input_pdb_name     = pdb_file->path,
+            .input_exe_name     = exe_file->path,
+            .input_pdb_data     = pdb_file->data,
+            .input_exe_data     = exe_file->data,
+            .subset_flags       = subset_flags,
+            .deterministic      = cmd_line_has_flag(cmdline, s("deterministic")),
+            .single_symbol_name = breakpad_subset,
+          };
+          ProfScope("Convert PDB") pdb_bake_params = p2r_convert2(conversion_arena, &pdb_convert_params);
+          convert_done = 1;
+        }
+        
+        // RDI joining
+        if (rdi_input_count > 1) {
+          convert_done = 1;
+          log_infof("RDIs specified; joining RDIs\n");
+          
+          RDI_Parsed *rdis = 0;
+          if (lane_idx() == 0) {
+            rdis = push_array(conversion_arena, RDI_Parsed, rdi_input_count);
+            U64 rdi_idx = 0;
+            for EachNode(n, RB_FileNode, input_files_from_format_table[RB_FileFormat_RDI].first) {
+              RB_File         *f          = n->v;
+              RDI_Parsed      *rdi        = &rdis[rdi_idx++];
+              RDI_ParseStatus  rdi_status = rb_rdi_parse_and_decompress(conversion_arena, f->data, 1, rdi);
+              if (rdi_status != RDI_ParseStatus_Good) {
+                *rdi             = rdi_parsed_nil;
+                rdi_inputs_valid = 0;
+                log_user_errorf("RDI parse/decompression failure for %S (%S)\n", f->path, rb_string_from_rdi_parse_status(rdi_status));
+              }
+            }
+          }
+          lane_sync_u64(&rdis, 0);
+          lane_sync_u64(&rdi_inputs_valid, 0);
+          
+          if (rdi_inputs_valid) {
+            for EachIndex(rdi_idx, rdi_input_count) {
+              RDIM_BakeParamsNode *n = push_array(conversion_arena, RDIM_BakeParamsNode, 1);
+              n->v = rdim_loose_from_rdi(conversion_arena, subset_flags, &rdis[rdi_idx]);
+              SLLQueuePush(first_rdi_bake_params, last_rdi_bake_params, n);
+            }
+          }
+        }
       }
-
-      if (lane_idx() == 0) ProfScope("serialize") {
-        serialized_section_bundle    = push_array(arena, RDIM_SerializedSectionBundle, 1);
-        serialized_section_bundle[0] = bake_results.section_bundle;
-      }
-      lane_sync_u64(&serialized_section_bundle, 0);
-    }
-
-    ProfScope("release conversion data") {
       lane_sync();
-      arena_release(conversion_arena);
-      conversion_arena = 0;
-      lane_sync();
-    }
-
-    // consumers share one independent flat RDI image
-    RDI_Parsed *flat_rdi = 0;
-    if (output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_VOff2Line) {
-      ProfScope("flatten to RDI data") {
-        typedef struct {
-          U8         *dst;
-          U64         total_size;
-          U64         blob_count;
-          String8    *blobs;
-          U64        *blob_offs;
-        } RB_FlattenShared;
-        RB_FlattenShared *flatten_shared = 0;
-        Temp flatten_temp = temp_begin(scratch.arena);
-        if (lane_idx() == 0) {
-          flat_rdi_arena = arena_alloc();
-          String8List rdi_blobs = rdim_file_blobs_from_section_bundle(flatten_temp.arena, serialized_section_bundle);
-          flatten_shared             = push_array(flatten_temp.arena, RB_FlattenShared, 1);
-          flatten_shared->total_size = rdi_blobs.total_size;
-          flatten_shared->dst        = push_array_no_zero(flat_rdi_arena, U8, rdi_blobs.total_size);
-          flatten_shared->blob_count = rdi_blobs.node_count;
-          flatten_shared->blobs      = push_array_no_zero(flatten_temp.arena, String8, rdi_blobs.node_count);
-          flatten_shared->blob_offs  = push_array_no_zero(flatten_temp.arena, U64, rdi_blobs.node_count);
-          U64 off = 0;
-          U64 idx = 0;
-          for EachNode(n, String8Node, rdi_blobs.first) {
-            flatten_shared->blobs[idx]     = n->string;
-            flatten_shared->blob_offs[idx] = off;
-            off += n->string.size;
-            idx += 1;
-          }
-        }
-        lane_sync_u64(&flatten_shared, 0);
-
-        // parallel slice copy across all lanes so large RDI sections and initial page faults scale wide
-        Rng1U64 copy_range = lane_range(flatten_shared->total_size);
-        if (copy_range.min < copy_range.max) {
-          for EachIndex(b_idx, flatten_shared->blob_count) {
-            U64 blob_min = flatten_shared->blob_offs[b_idx];
-            U64 blob_max = blob_min + flatten_shared->blobs[b_idx].size;
-            if (blob_max <= copy_range.min) { continue; }
-            if (blob_min >= copy_range.max) { break; }
-            U64 seg_min = Max(blob_min, copy_range.min);
-            U64 seg_max = Min(blob_max, copy_range.max);
-            MemoryCopy(flatten_shared->dst + seg_min,
-                       flatten_shared->blobs[b_idx].str + (seg_min - blob_min),
-                       seg_max - seg_min);
-          }
-        }
-        lane_sync();
-
-        if (lane_idx() == 0) {
-          flat_rdi                   = push_array(flat_rdi_arena, RDI_Parsed, 1);
-          RDI_ParseStatus rdi_status = rdi_parse(flatten_shared->dst, flatten_shared->total_size, flat_rdi);
-          if (rdi_status != RDI_ParseStatus_Good) {
-            rdi_inputs_valid = 0;
-            log_user_errorf("RDI parse failure after serialization (%S)\n", rb_string_from_rdi_parse_status(rdi_status));
-          }
-        }
-        lane_sync_u64(&flat_rdi, 0);
-        lane_sync_u64(&rdi_inputs_valid, 0);
-        temp_end(flatten_temp);
-      }
-
-      ProfScope("release baked sections") {
-        arena_release(bake_arena);
-        bake_arena = 0;
-        lane_sync();
-      }
       if ( ! rdi_inputs_valid) {
         goto exit;
       }
-    }
-
-    // generate output
-    switch (output_kind) {
-    default: break;
-
-    case RB_OutputKind_RDI:
-    case RB_OutputKind_Stripped: {
-      B32 compress_zstd     = cmd_line_has_flag(cmdline, s("compress-zstd"));
-      S32 compression_level = 9;
-#if RDI_USE_ZSTD
-      if (compress_zstd) {
-        String8 level_string = cmd_line_string(cmdline, s("compress-zstd"));
-        if (level_string.size != 0) {
-          String8 digits    = {0};
-          S64     sign      = sign_from_str8(level_string, &digits);
-          B32     valid     = digits.size <= 10 && level_string.size - digits.size <= 1 && str8_is_integer(digits, 10);
-          S64     level     = valid ? sign*(S64)u64_from_str8(digits, 10) : 0;
-          S32     min_level = ZSTD_minCLevel();
-          S32     max_level = ZSTD_maxCLevel();
-          if ( ! valid || level < min_level || level > max_level) {
-            if (lane_idx() == 0) {
-              log_user_errorf("--compress-zstd expects a decimal level between %d and %d (0 selects Zstd's default).\n", min_level, max_level);
+      
+      // no output path? -> pick one based on input files
+      if (output_path.size == 0) {
+        RB_FileFormat priority[]         = {RB_FileFormat_PDB, RB_FileFormat_PE, RB_FileFormat_ELF, RB_FileFormat_Macho, RB_FileFormat_RDI};
+        String8       output_path__noext = {0};
+        for EachElement(idx, priority) {
+          RB_File *f = rb_file_list_first(&input_files_from_format_table[priority[idx]]);
+          if (f->path.size != 0) {
+            output_path__noext = str8_chop_last_dot(f->path);
+            if (f->archive_member.size != 0) {
+              output_path__noext = str8_chop_last_dot(output_path__noext);
             }
-            goto exit;
+            break;
           }
-          compression_level = (S32)level;
+        }
+        switch (output_kind) {
+          default: break;
+          case RB_OutputKind_RDI:
+          case RB_OutputKind_Stripped: { output_path = str8f(arena, "%S.rdi",  output_path__noext); } break;
+          case RB_OutputKind_Breakpad: { output_path = str8f(arena, "%S.psym", output_path__noext); } break;
         }
       }
+      
+      // single RDI passthrough
+      B32 noop_conversion = input_files.count == 1 && rb_file_list_first(&input_files)->format == RB_FileFormat_RDI;
+      if (noop_conversion) {
+        convert_done = 1;
+        log_infof("Single RDI specified; passing through (skipping conversion)");
+      }
+      
+      if ( ! convert_done) {
+        if (lane_idx() == 0) {
+          log_user_errorf("Could not load debug info from the specified inputs. You must provide a valid PDB file, a PE/ELF/Mach-O file with DWARF debug info, or RDI file(s).");
+        }
+        goto exit;
+      }
+      
+      // bake & serialize (or unpack single RDI passthrough)
+      bake_arena = arena_alloc();
+      RDIM_SerializedSectionBundle *serialized_section_bundle = 0;
+      if (noop_conversion) {
+        if (lane_idx() == 0) {
+          serialized_section_bundle = push_array(arena, RDIM_SerializedSectionBundle, 1);
+          RB_File         *f          = rb_file_list_first(&input_files);
+          RDI_Parsed       rdi        = {0};
+          RDI_ParseStatus  rdi_status = rb_rdi_parse_and_decompress(bake_arena, f->data, 1, &rdi);
+          if (rdi_status != RDI_ParseStatus_Good) {
+            rdi_inputs_valid = 0;
+            log_user_errorf("RDI parse/decompression failure for %S (%S)\n", f->path, rb_string_from_rdi_parse_status(rdi_status));
+          } else {
+            for EachIndex(idx, Min(rdi.sections_count, RDI_SectionKind_COUNT)) {
+              serialized_section_bundle->sections[idx] = rdim_serialized_section_make_unpacked(rdi.raw_data + rdi.sections[idx].off, rdi.sections[idx].unpacked_size);
+            }
+          }
+        }
+        lane_sync_u64(&serialized_section_bundle, 0);
+        lane_sync_u64(&rdi_inputs_valid, 0);
+        if ( ! rdi_inputs_valid) {
+          goto exit;
+        }
+      } else {
+        RDIM_BakeParams *bake_params = 0;
+        if (lane_idx() == 0) {
+          bake_params = push_array(conversion_arena, RDIM_BakeParams, 1);
+          rdim_bake_params_concat_in_place(bake_params, &pdb_bake_params);
+          rdim_bake_params_concat_in_place(bake_params, &dwarf_bake_params);
+          for EachNode(n, RDIM_BakeParamsNode, first_rdi_bake_params) {
+            rdim_bake_params_concat_in_place(bake_params, &n->v);
+          }
+          bake_params->skip_scope_vmap = (output_kind == RB_OutputKind_Breakpad);
+        }
+        lane_sync_u64(&bake_params, 0);
+        
+        RDIM_BakeResults bake_results = {0};
+        ProfScope("bake") {
+          bake_results = rdim_bake(bake_arena, bake_params);
+        }
+        
+        if (lane_idx() == 0) ProfScope("serialize") {
+          serialized_section_bundle    = push_array(arena, RDIM_SerializedSectionBundle, 1);
+          serialized_section_bundle[0] = bake_results.section_bundle;
+        }
+        lane_sync_u64(&serialized_section_bundle, 0);
+      }
+      
+      ProfScope("release conversion data") {
+        lane_sync();
+        arena_release(conversion_arena);
+        conversion_arena = 0;
+        lane_sync();
+      }
+      
+      // consumers share one independent flat RDI image
+      RDI_Parsed *flat_rdi = 0;
+      if (output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_VOff2Line) {
+        ProfScope("flatten to RDI data") {
+          typedef struct {
+            U8         *dst;
+            U64         total_size;
+            U64         blob_count;
+            String8    *blobs;
+            U64        *blob_offs;
+          } RB_FlattenShared;
+          RB_FlattenShared *flatten_shared = 0;
+          Temp flatten_temp = temp_begin(scratch.arena);
+          if (lane_idx() == 0) {
+            flat_rdi_arena = arena_alloc();
+            String8List rdi_blobs = rdim_file_blobs_from_section_bundle(flatten_temp.arena, serialized_section_bundle);
+            flatten_shared             = push_array(flatten_temp.arena, RB_FlattenShared, 1);
+            flatten_shared->total_size = rdi_blobs.total_size;
+            flatten_shared->dst        = push_array_no_zero(flat_rdi_arena, U8, rdi_blobs.total_size);
+            flatten_shared->blob_count = rdi_blobs.node_count;
+            flatten_shared->blobs      = push_array_no_zero(flatten_temp.arena, String8, rdi_blobs.node_count);
+            flatten_shared->blob_offs  = push_array_no_zero(flatten_temp.arena, U64, rdi_blobs.node_count);
+            U64 off = 0;
+            U64 idx = 0;
+            for EachNode(n, String8Node, rdi_blobs.first) {
+              flatten_shared->blobs[idx]     = n->string;
+              flatten_shared->blob_offs[idx] = off;
+              off += n->string.size;
+              idx += 1;
+            }
+          }
+          lane_sync_u64(&flatten_shared, 0);
+          
+          // parallel slice copy across all lanes so large RDI sections and initial page faults scale wide
+          Rng1U64 copy_range = lane_range(flatten_shared->total_size);
+          if (copy_range.min < copy_range.max) {
+            for EachIndex(b_idx, flatten_shared->blob_count) {
+              U64 blob_min = flatten_shared->blob_offs[b_idx];
+              U64 blob_max = blob_min + flatten_shared->blobs[b_idx].size;
+              if (blob_max <= copy_range.min) { continue; }
+              if (blob_min >= copy_range.max) { break; }
+              U64 seg_min = Max(blob_min, copy_range.min);
+              U64 seg_max = Min(blob_max, copy_range.max);
+              MemoryCopy(flatten_shared->dst + seg_min,
+                         flatten_shared->blobs[b_idx].str + (seg_min - blob_min),
+                         seg_max - seg_min);
+            }
+          }
+          lane_sync();
+          
+          if (lane_idx() == 0) {
+            flat_rdi                   = push_array(flat_rdi_arena, RDI_Parsed, 1);
+            RDI_ParseStatus rdi_status = rdi_parse(flatten_shared->dst, flatten_shared->total_size, flat_rdi);
+            if (rdi_status != RDI_ParseStatus_Good) {
+              rdi_inputs_valid = 0;
+              log_user_errorf("RDI parse failure after serialization (%S)\n", rb_string_from_rdi_parse_status(rdi_status));
+            }
+          }
+          lane_sync_u64(&flat_rdi, 0);
+          lane_sync_u64(&rdi_inputs_valid, 0);
+          temp_end(flatten_temp);
+        }
+        
+        ProfScope("release baked sections") {
+          arena_release(bake_arena);
+          bake_arena = 0;
+          lane_sync();
+        }
+        if ( ! rdi_inputs_valid) {
+          goto exit;
+        }
+      }
+      
+      // generate output
+      switch (output_kind) {
+        default: break;
+        
+        case RB_OutputKind_RDI:
+        case RB_OutputKind_Stripped: {
+          B32 compress_zstd     = cmd_line_has_flag(cmdline, s("compress-zstd"));
+          S32 compression_level = 9;
+#if RDI_USE_ZSTD
+          if (compress_zstd) {
+            String8 level_string = cmd_line_string(cmdline, s("compress-zstd"));
+            if (level_string.size != 0) {
+              String8 digits    = {0};
+              S64     sign      = sign_from_str8(level_string, &digits);
+              B32     valid     = digits.size <= 10 && level_string.size - digits.size <= 1 && str8_is_integer(digits, 10);
+              S64     level     = valid ? sign*(S64)u64_from_str8(digits, 10) : 0;
+              S32     min_level = ZSTD_minCLevel();
+              S32     max_level = ZSTD_maxCLevel();
+              if ( ! valid || level < min_level || level > max_level) {
+                if (lane_idx() == 0) {
+                  log_user_errorf("--compress-zstd expects a decimal level between %d and %d (0 selects Zstd's default).\n", min_level, max_level);
+                }
+                goto exit;
+              }
+              compression_level = (S32)level;
+            }
+          }
 #else
-      if (compress_zstd) {
-        if (lane_idx() == 0) { log_user_errorf("--compress-zstd requires a build with RDI_USE_ZSTD enabled.\n"); }
-        goto exit;
-      }
+          if (compress_zstd) {
+            if (lane_idx() == 0) { log_user_errorf("--compress-zstd requires a build with RDI_USE_ZSTD enabled.\n"); }
+            goto exit;
+          }
 #endif
-
-      RDIM_SerializedSectionBundle compressed_bundle = serialized_section_bundle[0];
-      if (compress_zstd || cmd_line_has_flag(cmdline, s("compress"))) ProfScope("compress") {
-        RDI_SectionEncoding encoding = compress_zstd ? RDI_SectionEncoding_Zstd : RDI_SectionEncoding_LZB;
-        compressed_bundle = rdim_compress(arena, serialized_section_bundle, encoding, compression_level);
+          
+          RDIM_SerializedSectionBundle compressed_bundle = serialized_section_bundle[0];
+          if (compress_zstd || cmd_line_has_flag(cmdline, s("compress"))) ProfScope("compress") {
+            RDI_SectionEncoding encoding = compress_zstd ? RDI_SectionEncoding_Zstd : RDI_SectionEncoding_LZB;
+            compressed_bundle = rdim_compress(arena, serialized_section_bundle, encoding, compression_level);
+          }
+          
+          String8List blobs = rdim_file_blobs_from_section_bundle(arena, &compressed_bundle);
+          str8_list_concat_in_place(&output_blobs, &blobs);
+        } break;
+        
+        case RB_OutputKind_Breakpad: {
+          if ( ! rb_emit_breakpad(arena, flat_rdi, selected.exe, selected.dbg, breakpad_module_name, breakpad_remap_from, breakpad_remap_to, breakpad_fix_path_case, breakpad_strip_prefix, breakpad_multiple_symbols, breakpad_inlines, &output_blobs)) {
+            goto exit;
+          }
+        } break;
+        
+        case RB_OutputKind_VOff2Line: {
+          rb_emit_voff2line(arena, flat_rdi, cmdline, &output_blobs);
+        } break;
       }
-
-      String8List blobs = rdim_file_blobs_from_section_bundle(arena, &compressed_bundle);
-      str8_list_concat_in_place(&output_blobs, &blobs);
     } break;
-
-    case RB_OutputKind_Breakpad: {
-      if ( ! rb_emit_breakpad(arena, flat_rdi, selected.exe, selected.dbg, breakpad_module_name, breakpad_remap_from, breakpad_remap_to, breakpad_fix_path_case, breakpad_strip_prefix, breakpad_multiple_symbols, breakpad_inlines, &output_blobs)) {
+    
+    case RB_OutputKind_Dump: {
+      if ( ! rb_emit_dump(arena, cmdline, input_files, &output_blobs)) {
         goto exit;
       }
     } break;
-
-    case RB_OutputKind_VOff2Line: {
-      rb_emit_voff2line(arena, flat_rdi, cmdline, &output_blobs);
-    } break;
-    }
-  } break;
-
-  case RB_OutputKind_Dump: {
-    if ( ! rb_emit_dump(arena, cmdline, input_files, &output_blobs)) {
-      goto exit;
-    }
-  } break;
   }
-
+  
   //
   // Write outputs
   //
@@ -3444,7 +3444,7 @@ rb_thread_entry_point(void *p)
   if (write_ok && ! rb_shared->input_error) {
     exit_code = ExitCode_Ok;
   }
-
+  
   exit:;
   lane_sync();
   if (flat_rdi_arena   != 0) { arena_release(flat_rdi_arena);   flat_rdi_arena   = 0; }
@@ -3455,7 +3455,7 @@ rb_thread_entry_point(void *p)
       rb_release_input_file(n->v);
     }
   }
-
+  
   //
   // Print logs
   //
@@ -3468,8 +3468,8 @@ rb_thread_entry_point(void *p)
   }
   lane_sync();
   
-  if (lane_idx() == 0) {
-    exit(exit_code);
+  if (lane_idx() == 0 && exit_code != 0 && !cmd_line_has_flag(cmdline, s("no_abort_on_failure"))) {
+    abort_self(exit_code);
   }
   
   scratch_end(scratch);
