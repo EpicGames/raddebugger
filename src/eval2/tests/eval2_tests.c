@@ -137,7 +137,7 @@ Test(eval2_regressions)
           E2_InterpState interp_state = {0};
           E2_SpaceMap space_map = {0};
           E2_Interp interp = e2_interp_from_bytecode(scratch.arena, &interp_state, &space_map, bytecode);
-          compile_time_eval_result = interp.val;
+          compile_time_eval_result = interp.result.v[0].val;
         }
         if(e2_compile_status_is_terminal(compile.status))
         {
@@ -157,7 +157,7 @@ Test(eval2_regressions)
       for(;;)
       {
         E2_Interp interp = e2_interp_from_bytecode(scratch.arena, &state, &space_map, bytecode);
-        val = interp.val;
+        val = interp.result.v[0].val;
         if(e2_interp_status_is_terminal(interp.status))
         {
           if(interp.status != E2_InterpStatus_Good)
