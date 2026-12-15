@@ -5856,7 +5856,6 @@ d_ctrl_thread__run(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
   {
     ServerTrapListNode *next;
     D_ServerID server_id;
-    DMN_TrapChunkList user_traps;
     DMN_TrapChunkList trap_net_traps;
     DMN_TrapChunkList joined_traps;
   };
@@ -5885,18 +5884,18 @@ d_ctrl_thread__run(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
         for(D_Entity *module = process->first; module != &d_entity_nil; module = module->next)
         {
           if(module->kind != D_EntityKind_Module) { continue; }
-          d_ctrl_thread__append_resolved_module_user_bp_traps(scratch.arena, eval_scope, process->handle, module->handle, &msg->user_bps, &trap_list_node->user_traps);
+          d_ctrl_thread__append_resolved_module_user_bp_traps(scratch.arena, eval_scope, process->handle, module->handle, &msg->user_bps, &trap_list_node->joined_traps);
         }
         
         // rjf: push process-declared breakpoins
         for(D_Entity *bp = process->first; bp != &d_entity_nil; bp = bp->next)
         {
           if(bp->kind != D_EntityKind_Breakpoint) { continue; }
-          d_ctrl_thread__append_program_defined_bp_traps(scratch.arena, bp, &trap_list_node->user_traps);
+          d_ctrl_thread__append_program_defined_bp_traps(scratch.arena, bp, &trap_list_node->joined_traps);
         }
         
         // rjf: push virtual-address user breakpoints per-process
-        d_ctrl_thread__append_resolved_process_user_bp_traps(scratch.arena, eval_scope, process->handle, &msg->user_bps, &trap_list_node->user_traps);
+        d_ctrl_thread__append_resolved_process_user_bp_traps(scratch.arena, eval_scope, process->handle, &msg->user_bps, &trap_list_node->joined_traps);
       }
     }
     d_ctrl_thread__eval_scope_end(eval_scope);
@@ -5960,7 +5959,7 @@ d_ctrl_thread__run(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
           // rjf: not frozen? -> check if stuck & gather if so
           if(!thread_is_frozen)
           {
-            for(DMN_TrapChunkNode *n = trap_list_node->user_traps.first; n != 0; n = n->next)
+            for(DMN_TrapChunkNode *n = trap_list_node->joined_traps.first; n != 0; n = n->next)
             {
               B32 is_on_user_bp = 0;
               for(DMN_Trap *trap_ptr = n->v; trap_ptr < n->v+n->count; trap_ptr += 1)
@@ -6115,7 +6114,6 @@ d_ctrl_thread__run(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
         {
           n->trap_net_traps = trap_net_traps;
           dmn_trap_chunk_list_concat_shallow_copy(scratch.arena, &n->joined_traps, &n->trap_net_traps);
-          dmn_trap_chunk_list_concat_shallow_copy(scratch.arena, &n->joined_traps, &n->user_traps);
           break;
         }
       }

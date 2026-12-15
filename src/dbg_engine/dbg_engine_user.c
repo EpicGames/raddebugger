@@ -1725,6 +1725,7 @@ d_tick(Arena *arena, D_TargetArray *targets, D_BreakpointArray *breakpoints, D_P
         str8_list_push(scratch.arena, &strings, str8_struct(&bp->pt));
         str8_list_push(scratch.arena, &strings, bp->vaddr_expr);
         str8_list_push(scratch.arena, &strings, bp->condition);
+        str8_list_push(scratch.arena, &strings, str8_struct(&bp->size));
       }
     }
     
