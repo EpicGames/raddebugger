@@ -207,6 +207,7 @@
 
 #include "base/tests/base_tests.c"
 #include "mdesk/tests/mdesk_tests.c"
+#include "msf/tests/msf_tests.c"
 #include "linker/tests/linker_tests.c"
 #include "dwarf/tests/dwarf_tests.c"
 #include "rdi_from_dwarf/tests/rdi_from_dwarf_tests.c"

@@ -231,12 +231,11 @@ msf_data_from_stream_number_ex(Arena *arena, String8 msf_data, MSF_RawStreamTabl
 {
   ProfBeginFunction();
   String8 result = {0};
-  if(sn < st->stream_count)
-  {
+  if (sn < st->stream_count && dim_1u64(range) > 0) {
     MSF_RawStream stream        = st->streams[sn];
     Rng1U64       range_clamped = { .min = Min(range.min, stream.size), .max = Min(range.max, stream.size) };
-    U64           page_count    = CeilIntegerDiv(dim_1u64(range_clamped), st->page_size);
     U64           pn_base       = range_clamped.min / st->page_size;
+    U64           page_count    = CeilIntegerDiv(range_clamped.max, st->page_size) - pn_base;
 
     result = (String8){ .str = push_array_aligned(arena, U8, dim_1u64(range_clamped), align) };
 
