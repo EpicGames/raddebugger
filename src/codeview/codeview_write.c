@@ -9,23 +9,33 @@ internal U64
 cv_write_leaf(U8 *buffer, U64 cursor, U64 size, CV_LeafKind kind, String8 data, U64 align)
 {
   U64 write_size = cv_size_from_leaf(data, align);
-  if(!write_size) { return 0; }
-  if(buffer)
-  {
-    CV_LeafHeader header = {.size = (CV_LeafSize)(sizeof(kind) + data.size), .kind = kind};
+  Assert(write_size <= max_U16);
+
+  if (write_size == 0)      { return 0; }
+  if (write_size > max_U16) { return 0; }
+
+  if (buffer) {
+    CV_LeafHeader header = {
+      .size = (U16)write_size - sizeof(CV_LeafSize),
+      .kind = kind,
+    };
+    
     MemoryCopy(buffer + cursor, &header, sizeof(header));
-    if(data.size) { MemoryCopy(buffer + cursor + sizeof(header), data.str, data.size); }
-    U64 raw_size = sizeof(header) + data.size;
-    for(U64 i = raw_size; i < write_size; i += 1) { buffer[cursor + i] = (U8)(0xf0 + i - raw_size); }
+    MemoryCopyStr8(buffer + cursor + sizeof(header), data);
+
+    for (U64 i = sizeof(header) + data.size; i < write_size; i += 1) {
+      buffer[cursor + i] = (U8)(0xf0 + write_size - i);
+    }
   }
+
   return write_size;
 }
 
 internal String8
 cv_make_leaf(Arena *arena, CV_LeafKind kind, String8 data, U64 align)
 {
-  U64 size = cv_size_from_leaf(data, align);
-  U8 *buffer = push_array_no_zero(arena, U8, size);
+  U64  size   = cv_size_from_leaf(data, align);
+  U8  *buffer = push_array_no_zero(arena, U8, size);
   return str8(buffer, cv_write_leaf(buffer, 0, size, kind, data, align));
 }
 

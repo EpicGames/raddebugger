@@ -8351,6 +8351,92 @@ data_from_pdb(Arena *arena, PDB_Context *pdb)
   return data;
 }
 
+TEST(type_server_leaf_stream_round_trip)
+{
+  Guid         guid      = {1};
+  U32          age       = 1;
+  U32          page_size = 4096;
+  PDB_Context *pdb       = pdb_alloc(page_size, COFF_MachineType_X64, 0x123, age, guid);
+
+  PDB_TypeServer *tpi = pdb->type_servers[CV_TypeIndexSource_TPI];
+
+  // 56 + 337*12 = 4100. The final pointer's attributes land on page two.
+  CV_LeafPointer ptr = { .itype = CV_BasicType_VOID, .attribs = CV_PointerKind_64 | (8 << 13) };
+  for EachIndex(i, 336) {
+    pdb_type_server_make_leaf(tpi, CV_LeafKind_POINTER, str8_struct(&ptr));
+  }
+
+  CV_TypeId ptr_ti = tpi->ti_lo + tpi->leaf_list.node_count;
+
+  ptr.itype = CV_BasicType_INT32;
+  pdb_type_server_make_leaf(tpi, CV_LeafKind_POINTER, str8_struct(&ptr));
+
+  String8 expected = str8_list_join(arena, &tpi->leaf_list, 0);
+  T_Ok(expected.size <= page_size);
+  T_Ok(sizeof(PDB_TpiHeader) + expected.size == page_size + sizeof(ptr.attribs));
+
+  String8 data = data_from_pdb(arena, pdb);
+  pdb_release(pdb);
+
+  MSF_RawStreamTable *st = msf_raw_stream_table_from_data(arena, data);
+  Rng1U64 ti_range   = {0};
+  Rng1U64 leaf_range = {0};
+  B32     valid      = st && pdb_extract_type_server_info(data, st, PDB_FixedStream_Tpi, &ti_range, &leaf_range);
+  T_Ok(valid);
+
+  if (valid) {
+    T_Ok(ti_range.max == ptr_ti + 1);
+    String8 got = msf_data_from_stream_number_ex(arena, data, st, PDB_FixedStream_Tpi, leaf_range, PDB_LEAF_ALIGN);
+    T_Ok(str8_match(got, expected, 0));
+  }
+
+  CV_Signature       signature = CV_Signature_C13;
+  CV_LeafTypeServer2 ts        = { .sig70 = guid, .age = age };
+  String8            ts_data   = cv_record_named_data(arena, str8_struct(&ts), s("test.pdb"));
+  String8List        debug_t   = {0};
+  str8_list_push(arena, &debug_t, str8_struct(&signature));
+  str8_list_push(arena, &debug_t, cv_make_leaf(arena, CV_LeafKind_TYPESERVER2, ts_data, CV_LeafAlign));
+
+  String8List symbols = {0};
+  str8_list_push(arena, &symbols, cv_make_symbol(arena, CV_SymKind_UDT, cv_make_udt(arena, (CV_SymUDT){ .itype = ptr_ti }, s("IntPtr"))));
+  T_Ok(t_write_def_obj("test.obj", (T_COFF_DefObj){
+    .machine = T_COFF_DefSetMachine(X64),
+    .sections = (T_COFF_DefSection[]){
+      { ".debug$T", ".debug$T", str8_list_join(arena, &debug_t, 0) },
+      { ".debug$S", ".debug$S", lnk_make_debug_s(arena, symbols) },
+      {0},
+    }
+  }));
+  T_Ok(t_write_entry_obj());
+  T_Ok(t_invoke_linkerf("/wx /dll /noentry /debug:full /out:a.exe test.obj entry.obj"));
+  T_Ok(g_last_exit_code == 0);
+
+  // Resolve IntPtr through the global symbol index after type deduplication.
+  MSF_Parsed    *msf         = msf_parsed_from_data(arena, t_read_file(arena, s("a.pdb")));
+  PDB_DbiParsed *dbi         = pdb_dbi_from_data(arena, msf_data_from_stream(msf, PDB_FixedStream_Dbi));
+  PDB_GsiParsed *gsi         = pdb_gsi_from_data(arena, msf_data_from_stream(msf, dbi->gsi_sn));
+  String8        symbol_data = msf_data_from_stream(msf, dbi->sym_sn);
+  U64            off         = pdb_gsi_symbol_from_string(gsi, symbol_data, s("IntPtr"));
+  CV_Symbol      sym         = {0};
+  T_Ok(off < symbol_data.size && cv_read_symbol(symbol_data, off, PDB_SYMBOL_ALIGN, &sym) > 0);
+  T_Ok(sym.kind == CV_SymKind_UDT);
+
+  CV_SymUDT *udt = str8_deserial_get_raw_ptr(sym.data, 0, sizeof(*udt));
+  T_Ok(udt != 0);
+
+  if (udt) {
+    PDB_TpiParsed *linked = pdb_tpi_from_data(arena, msf_data_from_stream(msf, PDB_FixedStream_Tpi));
+    CV_DebugT      types  = cv_debug_t_from_data(arena, pdb_leaf_data_from_tpi(linked), PDB_LEAF_ALIGN);
+    U32            idx    = udt->itype - linked->itype_first;
+    T_Ok(idx < types.leaf_stream.count);
+    if (idx < types.leaf_stream.count) {
+      CV_Leaf leaf = cv_debug_t_get_leaf(&types, idx);
+      T_Ok(leaf.kind == CV_LeafKind_POINTER);
+      T_Ok(str8_match(leaf.data, str8_struct(&ptr), 0));
+    }
+  }
+}
+
 TEST(validate_info_stream)
 {
   COFF_TimeStamp  time_stamp = 123;
