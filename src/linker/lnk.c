@@ -2150,7 +2150,7 @@ lnk_find_first_crt_lib(LNK_Config *config, LNK_Inputer *inputer)
 }
 
 internal void
-lnk_match_linker_exports(LNK_Config *config, LNK_SymbolTable *symtab, LNK_Link *link)
+lnk_match_linker_exports(LNK_Config *config, LNK_SymbolTable *symtab, LNK_Link *link, B32 include_alt_names)
 {
   for EachNode(exp, PE_ExportParseNode, config->export_symbol_list.first) {
     if (exp->data.is_forwarder) { continue; }
@@ -2158,7 +2158,12 @@ lnk_match_linker_exports(LNK_Config *config, LNK_SymbolTable *symtab, LNK_Link *
     LNK_ExportMatch match = lnk_export_table_match(link->exports, symtab, config->machine, exp->data.name, &link->libs);
 
     switch (match.kind) {
-    case LNK_ExportMatch_None: break;
+    case LNK_ExportMatch_None: {
+      // when export does not match archive members fallback to the alternate name
+      if (include_alt_names && hash_map_search_string_string(&config->alt_name_ht, exp->data.name)) {
+        lnk_include_symbol(config, exp->data.name, 0);
+      }
+    } break;
 
     case LNK_ExportMatch_Definition:
     case LNK_ExportMatch_ArchiveMember: {
@@ -2194,7 +2199,7 @@ lnk_link_inputs(TP_Context      *tp,
       lnk_load_inputs(tp, arena, config, inputer, symtab, link);
     }
 
-    lnk_match_linker_exports(config, symtab, link);
+    lnk_match_linker_exports(config, symtab, link, 0);
 
     for EachNode(lib_n, LNK_LibNode, link->libs.first) {
       LNK_Lib *lib = &lib_n->data;
@@ -2370,6 +2375,12 @@ lnk_link_inputs(TP_Context      *tp,
 
     if (resolved_members_count == 0) {
       search_anti_deps = 0;
+
+      // An export can be the only reference to an /ALTERNATENAME source.
+      // Create that demand only after ordinary archive searches settle: a
+      // late default library may supply a decorated export match, in which
+      // case an exact undefined root would unnecessarily activate a fallback.
+      lnk_match_linker_exports(config, symtab, link, 1);
 
       // replace undefined symbols that have an alternate name with a weak symbol
       for EachNode(alt_name_n, LNK_AltNameNode, config->alt_name_list.first) {

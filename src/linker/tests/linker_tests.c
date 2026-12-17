@@ -5307,6 +5307,85 @@ TEST(alt_name)
   T_Ok(all_ok);
 }
 
+TEST(export_alt_name)
+{
+  // compiler-rt's Windows weak-interface exports can be the only reference to
+  // an /ALTERNATENAME source. Do not add an undefined symbol, relocation, or
+  // /INCLUDE for that name: doing so masks the export-resolution regression.
+
+  T_COFF_DefObj runtime = {
+    .machine  = T_COFF_DefSetMachine(X64),
+    .path     = str8_lit("sanitizer_coverage_libcdep_new.cpp.obj"),
+    .sections = (T_COFF_DefSection[]){
+      { "anchor", ".anchor", str8_lit_comp("\xC3"), .flags = "rx:code@1" },
+      { "target", ".target", str8_lit_comp("\xCC\xCC\xCC\xCC\xC3"), .flags = "rx:code@1", .raw_flags = COFF_SectionFlag_LnkCOMDAT },
+      { "dead",   ".dead",   str8_lit_comp("\xCC"), .flags = "rx:code@1", .raw_flags = COFF_SectionFlag_LnkCOMDAT },
+      {0}
+    },
+    .symbols = (T_COFF_DefSymbol[]){
+      T_COFF_DefSymbol_Extern("coverage_anchor", "anchor", 0),
+      T_COFF_DefSymbol_Secdef("target", COFF_ComdatSelect_Any),
+      T_COFF_DefSymbol_Extern("coverage_target_key", "target", 0),
+      T_COFF_DefSymbol_Extern("__sanitizer_cov_trace_pc_guard_default", "target", 4),
+      T_COFF_DefSymbol_Secdef("dead", COFF_ComdatSelect_Any),
+      T_COFF_DefSymbol_Extern("coverage_dead", "dead", 0),
+      {0}
+    },
+    .directives = (char *[]){
+      "/alternatename:__sanitizer_cov_trace_pc_guard=__sanitizer_cov_trace_pc_guard_default",
+      "/export:__sanitizer_cov_trace_pc_guard_dll=__sanitizer_cov_trace_pc_guard",
+      0
+    }
+  };
+  T_Ok(t_write_def_obj("runtime.obj", runtime));
+  T_Ok(t_write_def_lib("clang_rt.ubsan_standalone.lib", (T_COFF_DefLib){
+    .emit_second_member = 1,
+    .members = (T_COFF_DefLibMember[]){
+      { .type = T_COFF_DefLibMember_Obj, .obj = runtime },
+      {0}
+    }
+  }));
+
+  struct {
+    char *name;
+    char *input;
+    char *opt;
+  } cases[] = {
+    { "archive_ref",   "clang_rt.ubsan_standalone.lib", "ref"   },
+    { "archive_noref", "clang_rt.ubsan_standalone.lib", "noref" },
+    { "object_ref",    "runtime.obj",                  "ref"   },
+    { "object_noref",  "runtime.obj",                  "noref" },
+  };
+
+  B32 all_ok = 1;
+  for EachElement(i, cases) {
+    String8 out_name = str8f(arena, "%s.dll", cases[i].name);
+    // Extract the archive member through an unrelated symbol, so the export
+    // and alternate-name directives are discovered during input loading.
+    B32 invoked = t_invoke_linkerf("/dll /noentry /machine:x64 /nodefaultlib /opt:%s,noicf /include:coverage_anchor /out:%S %s",
+                                  cases[i].opt, out_name, cases[i].input);
+    B32 linked = invoked && g_last_exit_code == 0;
+    test_outf("export_alt_name %s: exit code %llu\n", cases[i].name, g_last_exit_code);
+    all_ok &= linked;
+    if (!linked) { continue; }
+
+    String8              image    = t_read_file(arena, out_name);
+    PE_BinInfo           pe       = pe_bin_info_from_data(arena, image);
+    COFF_SectionHeader  *sections = (COFF_SectionHeader *)str8_substr(image, pe.section_table_range).str;
+    COFF_SectionHeader  *target   = coff_section_header_from_name(str8_zero(), sections, pe.section_count, str8_lit(".target"));
+    PE_ParsedExportTable exports  = pe_exports_from_data(arena, pe.section_count, sections, image, pe.data_dir_franges[PE_DataDirectoryIndex_EXPORT], pe.data_dir_vranges[PE_DataDirectoryIndex_EXPORT]);
+
+    T_Ok(pe.arch == Arch_x64);
+    T_Ok(target != 0);
+    T_Ok(exports.export_count == 1);
+    T_Ok(str8_match(exports.exports[0].name, str8_lit("__sanitizer_cov_trace_pc_guard_dll"), 0));
+    T_Ok(exports.exports[0].forwarder.size == 0);
+    T_Ok(exports.exports[0].voff == target->voff + 4);
+    COFF_SectionHeader *dead = coff_section_header_from_name(str8_zero(), sections, pe.section_count, str8_lit(".dead"));
+    T_Ok((dead != 0) == str8_match(str8_cstring(cases[i].opt), str8_lit("noref"), 0));
+  }
+  T_Ok(all_ok);
+}
 TEST(include)
 {
   T_Ok(t_write_def_lib("include.lib", (T_COFF_DefLib){
