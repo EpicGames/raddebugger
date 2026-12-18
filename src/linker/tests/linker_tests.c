@@ -9347,7 +9347,7 @@ TEST(whole_archive)
     T_Ok(b_sect != 0);
   }
 
-  t_invoke_linkerf("/subsystem:console /entry:entry /out:only_a.exe entry.obj /wholearchive:a.lib a.lib b.lib");
+  t_invoke_linkerf("/subsystem:console /entry:entry /out:only_a.exe entry.obj /wholearchive:a.lib b.lib");
   T_Ok(g_last_exit_code == 0);
   {
     String8              exe           = t_read_file(arena, str8_lit("only_a.exe"));
@@ -9360,7 +9360,7 @@ TEST(whole_archive)
     T_Ok(b_sect == 0);
   }
 
-  t_invoke_linkerf("/subsystem:console /entry:entry /out:only_b.exe /wholearchive:b.lib a.lib b.lib entry.obj");
+  t_invoke_linkerf("/subsystem:console /entry:entry /out:only_b.exe /wholearchive:b.lib a.lib entry.obj");
   T_Ok(g_last_exit_code == 0);
   {
     String8              exe           = t_read_file(arena, str8_lit("only_b.exe"));

@@ -600,12 +600,14 @@ lnk_cmd_switch_parse_string(LNK_Obj *obj, LNK_CmdSwitchType cmd_switch, String8 
   }
 }
 
-internal void
+internal B32
 lnk_cmd_switch_parse_string_copy(Arena *arena, LNK_Obj *obj, LNK_CmdSwitchType cmd_switch, String8 value, String8 *string_out)
 {
   if (lnk_cmd_switch_parse_string(obj, cmd_switch, value, string_out)) {
     *string_out = push_str8_copy(arena, *string_out);
+    return 1;
   }
+  return 0;
 }
 
 internal B32
@@ -2013,9 +2015,12 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
       config->whole_archive_all = 1;
     } else {
       String8 lib_name;
-      if (lnk_cmd_switch_parse_string(obj, cmd_switch, value, &lib_name)) {
-        lib_name = str8_chop_last_dot(str8_skip_last_slash(lib_name));
-        hash_map_push_path_u64(config->arena, &config->whole_archive_ht, lib_name, 1);
+      if (lnk_cmd_switch_parse_string_copy(config->arena, obj, cmd_switch, value, &lib_name)) {
+        // create whole archive mapping
+        hash_map_push_path_u64(config->arena, &config->whole_archive_ht, str8_chop_last_dot(str8_skip_last_slash(lib_name)), 1);
+
+        // queue archive for input
+        str8_list_push(config->arena, &config->input_list[LNK_Input_Lib], lib_name);
       }
     }
   } break;
