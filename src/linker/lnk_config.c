@@ -111,6 +111,7 @@ global LNK_CmdSwitch g_switch_map[] =
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_IcfHashKind,                  0, LNK_CmdValueKind_Scalar, "RAD_ICF_HASH_KIND",                    "{BLAKE3|XXHASH}",      "Sets hashing algorithm for /OPT:ICF."                                             },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_Ignore,                       0, LNK_CmdValueKind_List,   "RAD_IGNORE",                           ":#",                   "Ignore the specified RAD linker warning."                                         },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_ImageAltPath,                 0, LNK_CmdValueKind_Scalar, "RAD_IMAGEALTPATH",                     ":FILENAME",            "Alternative name for the image"                                                   },
+  { LNK_Tool_Linker, LNK_CmdSwitch_Rad_ImageStamp,                   0, LNK_CmdValueKind_Scalar, "RAD_IMAGE_STAMP",                      ":\"STAMP\"",           "Stamp value that linker slots between DOS and COFF file headers."                 },
   { LNK_Tool_Linker, LNK_CmdSwitch_Rad_WriteTempFiles,               0, LNK_CmdValueKind_Scalar, "RAD_WRITE_TEMP_FILES",                 "[:NO]",                "When speicifed linker writes image and debug info to temporary files and renames after link is done." },
   { LNK_Tool_All,    LNK_CmdSwitch_Rad_TimeStamp,                    0, LNK_CmdValueKind_Scalar, "RAD_TIME_STAMP",                       ":#",                   "Time stamp embeded in EXE and PDB."                                               },
   { LNK_Tool_All,    LNK_CmdSwitch_Rad_DebugTypeHash,                0, LNK_CmdValueKind_Scalar, "RAD_DEBUG_TYPE_HASH",                  ":{BLAKE3|XXHASH}",     "Sets hashing algorithm for debug type merging."                                   },
@@ -2324,6 +2325,10 @@ lnk_apply_cmd_option_to_config_ex(LNK_Config *config, LNK_CmdSwitch *cmd, String
     lnk_cmd_switch_parse_string_copy(config->arena, obj, cmd_switch, value, &config->image_alt_path);
   } break;
 
+  case LNK_CmdSwitch_Rad_ImageStamp: {
+    config->rad_image_stamp = push_str8_copy(config->arena, value);
+  } break;
+
   case LNK_CmdSwitch_Rad_WriteTempFiles: {
     lnk_cmd_switch_parse_flag(obj, cmd_switch, value, &config->write_temp_files);
     if (config->write_temp_files == LNK_SwitchState_Yes) {
@@ -2917,6 +2922,7 @@ lnk_make_default_cmd_line(Arena *arena, LNK_CmdLine user_cmd_line, LNK_Tool tool
     if (lnk_cmd_line_has_switch(user_cmd_line, LNK_CmdSwitch_Dll)) {
       WeakOpt("/SUBSYSTEM:%S", pe_string_from_subsystem(PE_WindowsSubsystem_WINDOWS_GUI));
     }
+    WeakOpt("/RAD_IMAGE_STAMP:\"%s\"", BUILD_GIT_HASH);
 
     DefOpt("/MERGE:.xdata=.rdata");
     DefOpt("/MERGE:.00cfg=.rdata");

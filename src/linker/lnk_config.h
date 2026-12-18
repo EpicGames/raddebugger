@@ -139,6 +139,7 @@ typedef enum
   LNK_CmdSwitch_Rad_IcfHashKind,
   LNK_CmdSwitch_Rad_Ignore,
   LNK_CmdSwitch_Rad_ImageAltPath,
+  LNK_CmdSwitch_Rad_ImageStamp,
   LNK_CmdSwitch_Rad_LargePages,
   LNK_CmdSwitch_Rad_LinkVer, 
   LNK_CmdSwitch_Rad_Log,
@@ -457,6 +458,7 @@ typedef struct LNK_Config
   LNK_SwitchState             sort_imports;
   LNK_SwitchState             llvm_addrsig;
   B32                         no_entry;
+  String8                     rad_image_stamp;
 
   // LIB
   String8List def_paths;

@@ -5037,7 +5037,7 @@ internal U64
 lnk_compute_win32_image_header_size(LNK_Config *config, U64 sect_count)
 {
   U64 image_header_size = 0;
-  image_header_size += sizeof(PE_DosHeader) + pe_dos_program.size;
+  image_header_size += AlignPow2(sizeof(PE_DosHeader) + pe_dos_program.size + config->rad_image_stamp.size, 8);
   image_header_size += sizeof(U32); // PE_MAGIC
   image_header_size += sizeof(COFF_FileHeader);
   image_header_size += pe_has_plus_header(config->machine) ? sizeof(PE_OptionalHeader32Plus) : sizeof(PE_OptionalHeader32);
@@ -5890,10 +5890,12 @@ lnk_build_win32_header(Arena *arena, LNK_SymbolTable *symtab, LNK_Config *config
     dos_header->oem_id                = 0;
     dos_header->oem_info              = 0;
     MemoryZeroArray(dos_header->reserved2);
-    dos_header->coff_file_offset      = dos_stub_size;
+    dos_header->coff_file_offset      = AlignPow2(dos_stub_size + config->rad_image_stamp.size, 8);
 
     str8_list_push(arena, &result, str8_struct(dos_header));
     str8_list_push(arena, &result, pe_dos_program);
+    str8_list_push(arena, &result, config->rad_image_stamp);
+    str8_list_push_aligner(arena, &result, 0, 8);
   }
 
   //
@@ -5955,17 +5957,6 @@ lnk_build_win32_header(Arena *arena, LNK_SymbolTable *symtab, LNK_Config *config
   sizeof_image         = AlignPow2(sizeof_image, 4096);
 
   //
-  // compute image headers size
-  //
-  U64 sizeof_image_headers = 0;
-  sizeof_image_headers += dos_stub_size;
-  sizeof_image_headers += sizeof(COFF_FileHeader);
-  sizeof_image_headers += has_pe_plus_header ? sizeof(PE_OptionalHeader32Plus) : sizeof(PE_OptionalHeader32);
-  sizeof_image_headers += sizeof(PE_DataDirectory) * config->data_dir_count;
-  sizeof_image_headers += sizeof(COFF_SectionHeader) * sects.count;
-  sizeof_image_headers = AlignPow2(sizeof_image_headers, config->file_align);
-
-  //
   // fill out PE optional header
   //
   U32 *entry_point_va;
@@ -5991,7 +5982,7 @@ lnk_build_win32_header(Arena *arena, LNK_SymbolTable *symtab, LNK_Config *config
     opt_header->minor_subsystem_ver     = config->subsystem_ver.minor;
     opt_header->win32_version_value     = 0; // MSVC writes zero
     opt_header->sizeof_image            = sizeof_image;
-    opt_header->sizeof_headers          = safe_cast_u32(sizeof_image_headers);
+    opt_header->sizeof_headers          = safe_cast_u32(expected_image_header_size);
     opt_header->check_sum               = 0; // :check_sum
     opt_header->subsystem               = config->subsystem;
     opt_header->dll_characteristics     = config->dll_characteristics;
