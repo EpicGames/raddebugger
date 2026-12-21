@@ -266,18 +266,17 @@ elf_gnu_debug_link_from_bin(String8 raw_data, ELF_Bin *bin)
     String8 name = elf_name_from_shdr64(raw_data, bin, shdr);
     if(str8_match(name, str8_lit(".gnu_debuglink"), 0))
     {
-      Rng1U64 raw_data_range = rng_1u64(shdr->sh_offset, shdr->sh_offset + shdr->sh_size);
-      String8 data = str8_substr(raw_data, raw_data_range);
-      String8 path = {0};
-      U32 checksum = 0;
+      if(shdr->sh_offset > raw_data.size || shdr->sh_size > raw_data.size - shdr->sh_offset) { break; }
+      String8 data   = str8_substr(raw_data, r1u64s(shdr->sh_offset, shdr->sh_size));
+      String8 path   = {0};
+      U64     cursor = str8_deserial_read_cstr(data, 0, &path);
+      cursor = AlignPow2(cursor, 4);
+      if(cursor + sizeof(U32) == data.size && path.size != 0 &&
+         str8_skip_last_slash(path).size == path.size && !str8_match(path, s("."), 0) && !str8_match(path, s(".."), 0))
       {
-        U64 cursor = 0;
-        cursor += str8_deserial_read_cstr(data, cursor, &path);
-        cursor = AlignPow2(cursor, 4);
-        cursor += str8_deserial_read_struct(data, cursor, &checksum);
+        result.path = path;
+        str8_deserial_read_struct(data, cursor, &result.checksum);
       }
-      result.path = path;
-      result.checksum = checksum;
       break;
     }
   }

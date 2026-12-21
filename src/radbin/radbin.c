@@ -1288,6 +1288,99 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
 }
 
 internal String8
+rb_elf_debug_path(Arena *arena, RB_File *image)
+{
+  Temp scratch = scratch_begin(&arena, 1);
+  
+  String8 result = {0};
+  
+  String8          id            = elf_note_desc_from_bin(image->data, &image->elf, s("GNU"), GNU_NoteType_BuildId);
+  ELF_GnuDebugLink link          = elf_gnu_debug_link_from_bin(image->data, &image->elf);
+  String8          folder        = str8_chop_last_slash(image->path);
+  String8          candidates[4] = {0};
+
+#if OS_LINUX
+  // keep the hex suffix and ".debug" within a 255-byte filename
+  if(id.size >= 2 && id.size-1 <= (255-6)/2) {
+    String8List hex = {0};
+    for(U64 i = 1; i < id.size; i += 1) {
+      str8_list_pushf(scratch.arena, &hex, "%02x", id.str[i]);
+    }
+    candidates[0] = str8f(scratch.arena, "/usr/lib/debug/.build-id/%02x/%S.debug", id.str[0], str8_list_join(scratch.arena, &hex, 0));
+  }
+#endif
+  if(link.path.size != 0) {
+    candidates[1] = str8f(scratch.arena, "%S/%S", folder, link.path);
+    candidates[2] = str8f(scratch.arena, "%S/.debug/%S", folder, link.path);
+#if OS_LINUX
+    candidates[3] = str8f(scratch.arena, "/usr/lib/debug%S/%S", folder, link.path);
+#endif
+  }
+  for EachElement(i, candidates) {
+    String8 path = candidates[i];
+    if(path.size == 0 || !file_path_exists(path)) { continue; }
+
+    RB_File candidate = { .file = file_open(AccessFlag_Read|AccessFlag_ShareRead, path) };
+    U64     size      = properties_from_file(candidate.file).size;
+    if(size != 0) {
+      candidate.file_map = file_map_open(AccessFlag_Read, candidate.file);
+      void *base = file_map_view_open(candidate.file_map, AccessFlag_Read, r1u64(0, size));
+      if(base != 0) {
+        String8 data = candidate.mapped_data = str8(base, size);
+        ELF_Bin bin  = elf_bin_from_data(scratch.arena, data);
+        if(bin.hdr.e_machine == image->elf.hdr.e_machine &&
+           bin.hdr.e_ident[ELF_Identifier_Class] == image->elf.hdr.e_ident[ELF_Identifier_Class] &&
+           dw_is_dwarf_present_from_elf_bin(data, &bin)) {
+          String8 other_id = elf_note_desc_from_bin(data, &bin, s("GNU"), GNU_NoteType_BuildId);
+          B32     match    = str8_match(id, other_id, 0);
+          if(i != 0) {
+            // debug links require a CRC even when the build IDs agree
+            B32 compatible = (id.size == 0 || other_id.size == 0 || match);
+            match = compatible && crc32_from_string(data) == link.checksum;
+          }
+          if(match) {
+            result = str8_copy(arena, path);
+          }
+        }
+      }
+    }
+    rb_release_input_file(&candidate);
+    if(result.size != 0) { break; }
+  }
+  scratch_end(scratch);
+  return result;
+}
+
+internal U64
+rb_elf_debug_file_size(String8 path)
+{
+  Temp scratch = scratch_begin(0, 0);
+
+  U64     result = 0;
+  RB_File image  = { .path = path,
+                     .file = file_open(AccessFlag_Read|AccessFlag_ShareRead, path) };
+  U64     size   = properties_from_file(image.file).size;
+  if(size != 0) {
+    image.file_map = file_map_open(AccessFlag_Read, image.file);
+    void *base = file_map_view_open(image.file_map, AccessFlag_Read, r1u64(0, size));
+    if(base != 0) {
+      image.data = image.mapped_data = str8(base, size);
+      image.elf  = elf_bin_from_data(scratch.arena, image.data);
+      if(elf_check_magic(image.data) && !dw_is_dwarf_present_from_elf_bin(image.data, &image.elf)) {
+        String8 debug_path = rb_elf_debug_path(scratch.arena, &image);
+        if(debug_path.size != 0) {
+          result = properties_from_file_path(debug_path).size;
+        }
+      }
+    }
+  }
+  rb_release_input_file(&image);
+
+  scratch_end(scratch);
+  return result;
+}
+
+internal String8
 rb_resolve_companion_path(Arena *arena, String8 ref_path, String8 parent_file)
 {
   String8 result = {0};
@@ -1341,7 +1434,17 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
   B32         explicit_pass         = 1;
   for (String8Node *n = input_file_path_tasks.first; ;) {
     if (n == 0) {
-      if ( ! explicit_pass || companion_tasks.first == 0) { break; }
+      if ( ! explicit_pass) { break; }
+      // prefer explicitly supplied ELF pairs and embedded DWARF
+      RB_FileList *elfs = &rb_shared->input_files_from_format_table[RB_FileFormat_ELF];
+      if (elfs->count == 1 && !(elfs->first->v->format_flags & RB_FileFormatFlag_HasDWARF)) {
+        String8 path = rb_elf_debug_path(arena, elfs->first->v);
+        if (path.size != 0) {
+          log_infof("Found separate ELF debug info: %S\n", path);
+          str8_list_push(arena, &companion_tasks, path);
+        }
+      }
+      if (companion_tasks.first == 0) { break; }
       explicit_pass = 0;
       n = companion_tasks.first;
     }
@@ -1498,12 +1601,6 @@ rb_load_input_files(Arena *arena, CmdLine *cmdline)
       
       case RB_FileFormat_ELF: {
         elf_bin = elf_bin_from_data(arena, file_data);
-        ELF_GnuDebugLink debug_link = elf_gnu_debug_link_from_bin(file_data, &elf_bin);
-        if (debug_link.path.size != 0) {
-          log_infof("Found reference to separate debug info file in %S (%S) at %S\n", n->string, rb_file_format_display_name_table[file_format], debug_link.path);
-          str8_list_push(arena, &companion_tasks, rb_resolve_companion_path(arena, debug_link.path, input_file_path));
-        }
-        
         if (dw_is_dwarf_present_from_elf_bin(file_data, &elf_bin)) {
           log_infof("DWARF data detected in %S (%S)\n", n->string, rb_file_format_display_name_table[file_format]);
           file_format_flags |= RB_FileFormatFlag_HasDWARF;
