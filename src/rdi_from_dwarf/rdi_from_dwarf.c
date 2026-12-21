@@ -643,6 +643,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
   U64                     base_vaddr      = params->base_vaddr;
   U64                     arch_addr_size  = byte_size_from_arch(arch);
   
+  B32 infer_unit_vmap       = (raw->sec[DW_SectionKind_ARanges].data.size == 0);
   B32 make_procedures       = !!(params->subset_flags & RDIM_SubsetFlag_Procedures || params->subset_flags & RDIM_SubsetFlag_ProcedureNameMap);
   B32 make_types            = !!(params->subset_flags & RDIM_SubsetFlag_Types || params->subset_flags & RDIM_SubsetFlag_TypeNameMap);
   B32 make_namespaces       = !!(params->subset_flags & RDIM_SubsetFlag_Namespaces);
@@ -3252,7 +3253,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
       
       //- rjf: if we have no voff ranges from .debug_aranges, then we need to extract
       // this info from the unit root rag instead (via ranges & low-pc/high-pc tags)
-      if(unit_voff_ranges.total_count == 0)
+      if(!infer_unit_vmap && unit_voff_ranges.total_count == 0)
       {
         // rjf: gather ranges from a ranges attribute
         if(ranges_attrib != &dw2_attrib_nil)
@@ -5727,6 +5728,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
   RDIM_BakeParams result = {0};
   {
     result.subset_flags    = params->subset_flags;
+    result.infer_unit_vmap = infer_unit_vmap;
     result.top_level_info  = top_level_info;
     result.binary_sections = binary_sections;
     result.units           = all_units       ? *all_units       : (RDIM_UnitChunkList){0};

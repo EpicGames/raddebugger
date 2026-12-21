@@ -279,6 +279,102 @@ rdim_loose_from_rdi(Arena *arena, RDIM_SubsetFlags subset_flags, RDI_Parsed *rdi
   return result;
 }
 
+internal B32
+rdim_voff_range_is_before(void *a, void *b)
+{
+  return ((RDIM_Rng1U64 *)a)->min < ((RDIM_Rng1U64 *)b)->min;
+}
+
+internal U64
+rdim_merge_voff_ranges(RDIM_Rng1U64 *ranges, U64 count)
+{
+  radsort(ranges, count, rdim_voff_range_is_before);
+
+  U64 out = 0;
+  for EachIndex(i, count)
+  {
+    RDIM_Rng1U64 r = ranges[i];
+    if(r.min >= r.max)
+    {
+      continue;
+    }
+    if(out && r.min <= ranges[out-1].max)
+    {
+      ranges[out-1].max = Max(ranges[out-1].max, r.max);
+    }
+    else
+    {
+      ranges[out++] = r;
+    }
+  }
+
+  return out;
+}
+
+internal void
+rdim_infer_unit_voff_ranges(Arena *arena, RDIM_Unit *u)
+{
+  Temp scratch = scratch_begin(&arena, 1);
+  
+  // count line table sequences
+  U64 cap = u->line_table ? u->line_table->seq_count : 0;
+
+  // count virtual offsets from the procedures
+  for EachNode(c, RDIM_SymbolChunkNode, u->procedures.first)
+  {
+    for EachIndex(j, c->count)
+    {
+      RDIM_Scope *root = c->v[j].root_scope;
+      if(root)
+      {
+        cap += root->voff_ranges.count;
+      }
+    }
+  }
+  
+  // infer virtual offsets from procedures
+  RDIM_Rng1U64 *ranges = push_array_no_zero(scratch.arena, RDIM_Rng1U64, cap);
+  U64           count  = 0;
+  for EachNode(c, RDIM_SymbolChunkNode, u->procedures.first)
+  {
+    for EachIndex(j, c->count)
+    {
+      RDIM_Scope *root = c->v[j].root_scope;
+      if(root)
+      {
+        for EachNode(r, RDIM_Rng1U64Node, root->voff_ranges.first)
+        {
+          ranges[count++] = r->v;
+        }
+      }
+    }
+  }
+  
+  // infer virtual offsets from line tables
+  if(u->line_table)
+  {
+    for EachNode(s, RDIM_LineSequenceNode, u->line_table->first_seq)
+    {
+      if(s->v.line_count)
+      {
+        ranges[count++] = (RDIM_Rng1U64){s->v.voffs[0], s->v.voffs[s->v.line_count]};
+      }
+    }
+  }
+
+  // merge virtual offsets
+  count = rdim_merge_voff_ranges(ranges, count);
+
+  // populate unit vmap from the merged virtual offsets
+  u->voff_ranges = (RDIM_Rng1U64ChunkList){0};
+  for EachIndex(i, count)
+  {
+    rdim_rng1u64_chunk_list_push(arena, &u->voff_ranges, count, ranges[i]);
+  }
+  
+  scratch_end(scratch);
+}
+
 internal RDIM_BakeResults
 rdim_bake(Arena *arena, RDIM_BakeParams *params)
 {
@@ -323,6 +419,10 @@ rdim_bake(Arena *arena, RDIM_BakeParams *params)
       for EachIndex(unit_n_idx, unit_n->count)
       {
         RDIM_Unit *unit = &unit_n->v[unit_n_idx];
+        if(params->infer_unit_vmap)
+        {
+          rdim_infer_unit_voff_ranges(arena, unit);
+        }
         unit_symbol_ranges[unit_idx].procedures_first_idx = all_procedures->total_count + 1;
         unit_symbol_ranges[unit_idx].procedures_count = unit->procedures.total_count;
         unit_symbol_ranges[unit_idx].global_variables_first_idx = all_global_variables->total_count + 1;

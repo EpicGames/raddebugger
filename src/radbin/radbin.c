@@ -3269,6 +3269,14 @@ rb_thread_entry_point(void *p)
         RDIM_BakeParams *bake_params = 0;
         if (lane_idx() == 0) {
           bake_params = push_array(conversion_arena, RDIM_BakeParams, 1);
+          
+          // TODO: this rebuilds whole unit map when both converters contribute units;
+          // PDB always supplies the contribution map however DWARF makes it optional
+          // and ideally we should lazy infer only missing ranges
+          if(pdb_bake_params.units.total_count && dwarf_bake_params.units.total_count) {
+            bake_params->infer_unit_vmap = 1;
+          }
+          
           rdim_bake_params_concat_in_place(bake_params, &pdb_bake_params);
           rdim_bake_params_concat_in_place(bake_params, &dwarf_bake_params);
           for EachNode(n, RDIM_BakeParamsNode, first_rdi_bake_params) {
