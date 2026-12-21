@@ -8200,7 +8200,14 @@ rd_window_frame(void)
           dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, d_user_state->last_ctrl_status.size != 0 ? str8f(scratch.arena, "  %S", d_user_state->last_ctrl_status) : s("  Running..."));
           if(long_running_tasks.count != 0)
           {
-            String8 string = push_str8f(scratch.arena, "  Loading %I64u debug information file%s...", long_running_tasks.count, long_running_tasks.count == 1 ? "" : "s");
+            String8List names = {0};
+            for EachNode(n, CFG_NodePtrNode, long_running_tasks.first)
+            {
+              String8 rdi_name = str8_skip_last_slash(n->v->first->string);
+              str8_list_push(scratch.arena, &names, str8_chop_last_dot(rdi_name));
+            }
+            StringJoin join = {.sep = str8_lit(", ")};
+            String8 string = push_str8f(scratch.arena, "  Loading debug information for %S...", str8_list_join(scratch.arena, &names, &join));
             dr_fstrs_push_new(scratch.arena, &status_fstrs, &params, string);
           }
         }
