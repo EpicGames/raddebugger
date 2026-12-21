@@ -100,6 +100,8 @@ struct FNT_RasterCacheInfo
 {
   Rng2S16 subrect;
   Vec2S16 raster_dim;
+  Vec2S16 raster_offset;
+  S16 line_height;
   S16 atlas_num;
   F32 advance;
 };

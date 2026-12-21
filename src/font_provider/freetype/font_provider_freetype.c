@@ -90,56 +90,67 @@ fp_raster(Arena *arena, FP_Handle handle, F32 size, FP_RasterFlags flags, String
     //- rjf: unpack font
     FT_Face face = font.face;
     FT_Set_Pixel_Sizes(face, 0, (FT_UInt)((96.f/72.f) * size));
-    S64 ascent  = face->size->metrics.ascender >> 6;
-    S64 descent = abs_s64(face->size->metrics.descender >> 6);
-    S64 height  = face->size->metrics.height >> 6;
-    
-    //- rjf: unpack string
+    S64 ascent = face->size->metrics.ascender >> 6;
+    result.line_height = (face->size->metrics.height >> 6) + 1;
     String32 string32 = str32_from_8(scratch.arena, string);
-    
-    //- rjf: measure
-    S32 total_width = 0;
+
+    // measure the bitmap bounds in line coordinates, independently of pen advance
+    Rng2S64 bounds = {0};
+    B32 have_bitmap = 0;
+    S64 pen_x = 0;
     for EachIndex(idx, string32.size)
     {
-      FT_Load_Char(face, string32.str[idx], FT_LOAD_RENDER);
-      total_width += (face->glyph->advance.x >> 6);
-    }
-    
-    //- rjf: allocate & fill atlas w/ rasterization
-    Vec2S16 dim = {(S16)total_width+1, height+1};
-    U64 atlas_size = dim.x * dim.y * 4;
-    U8 *atlas = push_array(arena, U8, atlas_size);
-    S32 baseline = ascent;
-    S32 atlas_write_x = 0;
-    for EachIndex(idx, string32.size)
-    {
-      FT_Load_Char(face, string32.str[idx], FT_LOAD_RENDER);
-      FT_Bitmap *bmp = &face->glyph->bitmap;
-      S32 top = face->glyph->bitmap_top;
-      S32 left = face->glyph->bitmap_left;
-      for(S32 row = 0; row < (S32)bmp->rows; row += 1)
+      if(FT_Load_Char(face, string32.str[idx], FT_LOAD_RENDER) != 0) { continue; }
+      FT_GlyphSlot glyph = face->glyph;
+      if(glyph->bitmap.width != 0 && glyph->bitmap.rows != 0)
       {
-        S32 y = baseline - top + row;
-        for(S32 col = 0; col < (S32)bmp->width; col += 1)
+        S64 x = pen_x + glyph->bitmap_left;
+        S64 y = ascent - glyph->bitmap_top;
+        Rng2S64 box = r2s64p(x, y, x + glyph->bitmap.width, y + glyph->bitmap.rows);
+        bounds = have_bitmap ? union_2s64(bounds, box) : box;
+        have_bitmap = 1;
+      }
+      pen_x += glyph->advance.x >> 6;
+    }
+    result.advance = (F32)pen_x;
+
+    // empty glyphs still advance the pen; leave room for the cache's two padding pixels
+    Vec2S64 dim = dim_2s64(bounds);
+    if(have_bitmap && dim.x <= max_S16-2 && dim.y <= max_S16-2 &&
+       min_S16 <= bounds.x0 && bounds.x0 <= max_S16 &&
+       min_S16 <= bounds.y0 && bounds.y0 <= max_S16)
+    {
+      U8 *atlas = push_array(arena, U8, dim.x*dim.y*4);
+      result.atlas = atlas;
+      result.atlas_dim = v2s16((S16)dim.x, (S16)dim.y);
+      result.offset = v2s16((S16)bounds.x0, (S16)bounds.y0);
+      pen_x = 0;
+      for EachIndex(idx, string32.size)
+      {
+        if(FT_Load_Char(face, string32.str[idx], FT_LOAD_RENDER) != 0) { continue; }
+        FT_GlyphSlot glyph = face->glyph;
+        FT_Bitmap *bmp = &glyph->bitmap;
+        S64 left = pen_x + glyph->bitmap_left - bounds.x0;
+        S64 top = ascent - glyph->bitmap_top - bounds.y0;
+        for(S64 row = 0; row < bmp->rows; row += 1)
         {
-          S32 x = atlas_write_x + left + col;
-          U64 off = (y*dim.x + x)*4;
-          if(off+4 <= atlas_size)
+          S64 y = top + row;
+          for(S64 col = 0; col < bmp->width; col += 1)
           {
-            atlas[off+0] = 255;
-            atlas[off+1] = 255;
-            atlas[off+2] = 255;
-            atlas[off+3] = bmp->buffer[row*bmp->pitch + col];
+            S64 x = left + col;
+            if(0 <= x && x < dim.x && 0 <= y && y < dim.y)
+            {
+              U64 off = (y*dim.x + x)*4;
+              atlas[off+0] = 255;
+              atlas[off+1] = 255;
+              atlas[off+2] = 255;
+              atlas[off+3] = Max(atlas[off+3], bmp->buffer[row*bmp->pitch + col]);
+            }
           }
         }
+        pen_x += glyph->advance.x >> 6;
       }
-      atlas_write_x += (face->glyph->advance.x >> 6);
     }
-    
-    //- rjf: fill result
-    result.atlas_dim = dim;
-    result.advance   = (F32)total_width;
-    result.atlas     = atlas;
     scratch_end(scratch);
   }
   ProfEnd();

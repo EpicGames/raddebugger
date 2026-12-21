@@ -795,10 +795,12 @@ fnt_run_from_string(FNT_Tag tag, F32 size, F32 base_align_px, F32 tab_size_px, F
           }
           if(info != 0)
           {
-            info->subrect    = chosen_atlas_region;
-            info->atlas_num  = chosen_atlas_num;
-            info->raster_dim = raster.atlas_dim;
-            info->advance    = raster.advance;
+            info->subrect       = chosen_atlas_region;
+            info->atlas_num     = chosen_atlas_num;
+            info->raster_dim    = raster.atlas_dim;
+            info->raster_offset = raster.offset;
+            info->line_height   = raster.line_height;
+            info->advance       = raster.advance;
           }
         }
         
@@ -843,11 +845,12 @@ fnt_run_from_string(FNT_Tag tag, F32 size, F32 base_align_px, F32 tab_size_px, F
                                     info->subrect.y0 + info->raster_dim.y);
             piece->advance = advance;
             piece->decode_size = piece_substring.size;
-            piece->offset = v2s16(0, -(hash2style_node->ascent + hash2style_node->descent));
+            piece->offset = info->raster_offset;
+            piece->offset.y -= (S16)(hash2style_node->ascent + hash2style_node->descent);
           }
           base_align_px += advance;
           dim.x += piece->advance;
-          dim.y = Max(dim.y, info->raster_dim.y);
+          dim.y = Max(dim.y, info->line_height);
         }
       }
     }

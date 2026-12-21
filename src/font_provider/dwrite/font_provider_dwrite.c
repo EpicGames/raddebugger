@@ -622,6 +622,7 @@ fp_raster(Arena *arena, FP_Handle font_handle, F32 size, FP_RasterFlags flags, S
         result.atlas_dim = v2s16(0, 0);
       }
     }
+    result.line_height = result.atlas_dim.y;
     IDWriteBitmapRenderTarget_Release(render_target);
   }
   scratch_end(scratch);

@@ -36,6 +36,8 @@ typedef struct FP_RasterResult FP_RasterResult;
 struct FP_RasterResult
 {
   Vec2S16 atlas_dim;
+  Vec2S16 offset; // bitmap origin relative to the top of the pen's line box
+  S16 line_height;
   void *atlas;
   F32 advance;
 };
