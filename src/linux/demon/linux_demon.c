@@ -1913,6 +1913,10 @@ dmn_ctrl_run(Arena *arena, DMN_CtrlCtx *ctx, DMN_RunCtrls *ctrls)
                             // read out new link map item
                             if(gnu_read_link_map(lnx_dmn_machine_op_mem_read, &process->fd, map_vaddr, process->ctx->dl_class, &map) != MachineOpResult_Ok) { break; }
                             
+                            // a static main executable has zero load bias and an empty link-map name;
+                            // it was already registered at its actual image base during exec
+                            if(map.addr_vaddr == 0) { continue; }
+
                             // was module already loaded?
                             LNX_DMN_Module *module = 0;
                             {
@@ -1966,7 +1970,7 @@ dmn_ctrl_run(Arena *arena, DMN_CtrlCtx *ctx, DMN_RunCtrls *ctrls)
                           // flag every module as inactive
                           for(LNX_DMN_Module *module = ctx->first_module; module != 0; module = module->order_next)
                           {
-                            module->is_live = 0;
+                            module->is_live = module->is_main;
                           }
                           
                           // mark live modules
