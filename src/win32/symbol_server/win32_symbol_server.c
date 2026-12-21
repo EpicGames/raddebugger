@@ -14,18 +14,7 @@ w32_smsv_dbg_name_from_local_path(String8 path)
 internal String8
 w32_smsv_unique_identifier_from_local_path(String8 path)
 {
-  U64 local_cache_path_pos = str8_find_needle(path, 0, w32_smsv_state->symbol_cache_path, StringMatchFlag_SlashInsensitive);
-  U64 first_slash_pos = str8_find_needle(path, local_cache_path_pos, s("/"), StringMatchFlag_SlashInsensitive);
-  String8 cache_relative_path = str8_skip(path, first_slash_pos);
-  U64 second_slash_pos = str8_find_needle(cache_relative_path, 0, s("/"), StringMatchFlag_SlashInsensitive);
-  String8 name_root = str8_skip(cache_relative_path, second_slash_pos+1);
-  U64 third_slash_pos = str8_find_needle(name_root, 0, s("/"), 0);
-  String8 name = str8_skip(name_root, third_slash_pos+1);
-  U64 fourth_slash_pos = str8_find_needle(name, 0, s("/"), StringMatchFlag_SlashInsensitive);
-  String8 unique_identifier = str8_skip(name, fourth_slash_pos+1);
-  U64 last_slash_pos = str8_find_needle(unique_identifier, 0, s("/"), StringMatchFlag_SlashInsensitive);
-  unique_identifier = str8_prefix(unique_identifier, last_slash_pos);
-  return unique_identifier;
+  return str8_skip_last_slash(str8_chop_last_slash(path));
 }
 
 ////////////////////////////////
@@ -62,7 +51,7 @@ smsv_init(void)
           for EachNode(n, String8Node, parts.first)
           {
             PathStyle style = path_style_from_str8(n->string);
-            if(w32_smsv_state->symbol_cache_path.size != 0 && style == PathStyle_WindowsAbsolute)
+            if(w32_smsv_state->symbol_cache_path.size == 0 && style == PathStyle_WindowsAbsolute)
             {
               w32_smsv_state->symbol_cache_path = n->string;
             }
@@ -140,7 +129,7 @@ smsv_async_tick(void)
   //- rjf: pop new tasks from new task ring, gather them
   W32_SMSV_TaskNode *first_request_task = 0;
   W32_SMSV_TaskNode *last_request_task = 0;
-  U64 request_task_count = 0;
+
   if(lane_idx() == 0)
   {
     for(B32 done = 0;!done;)
@@ -163,7 +152,6 @@ smsv_async_tick(void)
         W32_SMSV_TaskNode *n = push_array(scratch.arena, W32_SMSV_TaskNode, 1);
         n->task = task;
         SLLQueuePush(first_request_task, last_request_task, n);
-        request_task_count += 1;
       }
     }
   }
@@ -177,7 +165,6 @@ smsv_async_tick(void)
       W32_SMSV_TaskNode *n = push_array(scratch.arena, W32_SMSV_TaskNode, 1);
       n->task = t->task;
       SLLQueuePush(first_request_task, last_request_task, n);
-      request_task_count += 1;
     }
     arena_clear(w32_smsv_state->retry_arena);
     w32_smsv_state->first_retry_request = w32_smsv_state->last_retry_request = 0;
@@ -197,46 +184,40 @@ smsv_async_tick(void)
       W32_SMSV_Task *task = (W32_SMSV_Task *)r.id;
       if(task != 0)
       {
-        if(r.body.size != 0)
+        if(r.code == HTTP_StatusCode_OK && r.body.size != 0)
         {
           str8_list_push(task->arena, &task->file_pieces, str8_copy(task->arena, r.body));
         }
         if(!r.has_more && task->status != W32_SMSV_TaskStatus_DoneDownloading)
         {
-          task->status = W32_SMSV_TaskStatus_DoneDownloading;
+          U64 size = task->file_pieces.total_size;
+          B32 good = (r.code == HTTP_StatusCode_OK && size != 0 && (r.off_opl == 0 || r.off_opl == size));
           W32_SMSV_TaskNode *n = push_array(scratch.arena, W32_SMSV_TaskNode, 1);
           n->task = task;
-          SLLQueuePush(first_finish_task, last_finish_task, n);
-          finish_task_count += 1;
+          if(good)
+          {
+            task->status = W32_SMSV_TaskStatus_DoneDownloading;
+            SLLQueuePush(first_finish_task, last_finish_task, n);
+            finish_task_count += 1;
+          }
+          else
+          {
+            task->status = W32_SMSV_TaskStatus_Failed;
+            MemoryZeroStruct(&task->file_pieces);
+            SLLQueuePush(first_request_task, last_request_task, n);
+          }
         }
       }
     }
   }
   lane_sync();
   
-  //- rjf: flatten all request tasks
-  W32_SMSV_Task **request_tasks = 0;
+  // the request, retry and finish queues share a single producer
   if(lane_idx() == 0)
   {
-    request_tasks = push_array(scratch.arena, W32_SMSV_Task *, request_task_count);
+    for EachNode(request_node, W32_SMSV_TaskNode, first_request_task)
     {
-      U64 idx = 0;
-      for EachNode(n, W32_SMSV_TaskNode, first_request_task)
-      {
-        request_tasks[idx] = n->task;
-        idx += 1;
-      }
-    }
-  }
-  lane_sync_u64(&request_tasks, 0);
-  lane_sync_u64(&request_task_count, 0);
-  
-  //- rjf: do all request tasks
-  {
-    Rng1U64 range = lane_range(request_task_count);
-    for EachInRange(idx, range)
-    {
-      W32_SMSV_Task *task = request_tasks[idx];
+      W32_SMSV_Task *task = request_node->task;
       
       // rjf: adjust the server URL node that we're using for this task
       if(task->status == W32_SMSV_TaskStatus_Failed || task->status == W32_SMSV_TaskStatus_Null)
@@ -307,6 +288,7 @@ smsv_async_tick(void)
     }
   }
   lane_sync_u64(&finish_tasks, 0);
+  lane_sync_u64(&finish_task_count, 0);
   
   //- rjf: do all finish tasks
   {
@@ -329,8 +311,17 @@ smsv_async_tick(void)
             break;
           }
         }
-        write_data_list_to_file_path(task->local_path, task->file_pieces);
-        if(task->current_server_url_node != 0)
+        // publish only a complete file; keep a failed write out of the shared cache
+        String8 temp_path = str8f(scratch.arena, "%S.%I64u.%I64u.tmp", task->local_path, (U64)GetCurrentProcessId(), (U64)task);
+        String16 temp_path16 = str16_from_8(scratch.arena, temp_path);
+        String16 local_path16 = str16_from_8(scratch.arena, task->local_path);
+        if(!write_data_list_to_file_path(temp_path, task->file_pieces) ||
+           !MoveFileExW((WCHAR *)temp_path16.str, (WCHAR *)local_path16.str, MOVEFILE_REPLACE_EXISTING))
+        {
+          delete_file_at_path(temp_path);
+          task->status = W32_SMSV_TaskStatus_Failed;
+        }
+        else if(task->current_server_url_node != 0)
         {
           String8 origin_path = str8f(scratch.arena, "%S/origin.txt", str8_chop_last_slash(task->local_path));
           write_data_to_file_path(origin_path, task->current_server_url_node->string);
@@ -350,6 +341,7 @@ smsv_async_tick(void)
       cond_var_broadcast(stripe->cv);
     }
   }
+  lane_sync();
   
   scratch_end(scratch);
 }
@@ -397,7 +389,7 @@ internal void
 smsv_fill_local_path(String8 path)
 {
   // rjf: determine if we already have this debug info stored locally
-  B32 already_cached_locally = (properties_from_file_path(path).modified != 0);
+  B32 already_cached_locally = (properties_from_file_path(path).size != 0);
   
   // rjf: if not cached: record (local path -> download task) mapping
   B32 task_is_new = 0;

@@ -698,15 +698,15 @@ di_async_tick(void)
         if(og_path.size != 0)
         {
 #if defined(SYMBOL_SERVER_H)
-          B32 file_is_present = (properties_from_file_path(og_path).modified != 0);
+          B32 file_is_present = (properties_from_file_path(og_path).size != 0);
           if(!file_is_present)
           {
             String8 symbol_cache_path = smsv_cache_path();
             if(symbol_cache_path.size != 0 && str8_match(symbol_cache_path, og_path, StringMatchFlag_RightSideSloppy|StringMatchFlag_SlashInsensitive))
             {
-              if(di_shared->auto_downloads)
+              if(di_shared->auto_downloads && !t->og_download_requested)
               {
-                og_is_downloading = 1;
+                t->og_download_requested = 1;
                 smsv_fill_local_path(og_path);
               }
               SMSV_Status status = smsv_status_from_local_path(og_path);

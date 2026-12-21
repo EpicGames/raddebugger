@@ -137,6 +137,7 @@ struct DI_LoadTask
   DI_Key key;
   DI_LoadTaskStatus status;
   
+  B32 og_download_requested;
   B32 og_analyzed;
   B32 og_is_rdi;
   B32 og_folder_analyzed;

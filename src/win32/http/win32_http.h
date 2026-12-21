@@ -19,6 +19,7 @@ typedef enum W32_HTTP_RequestStatus
   W32_HTTP_RequestStatus_PendingRead,
   W32_HTTP_RequestStatus_Done,
   W32_HTTP_RequestStatus_Failed,
+  W32_HTTP_RequestStatus_Published,
 }
 W32_HTTP_RequestStatus;
 

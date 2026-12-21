@@ -138,6 +138,9 @@ http_async_tick(void)
       {
         req = &w32_http_state->active_requests[free_slot_num-1];
         req->active = 1;
+        req->status_code = 0;
+        req->total_response_bytes = 0;
+        req->total_response_bytes_sent = 0;
         arena_clear(req->arena);
         arena_clear(req->finished_body_arena);
         req->out_ring = out_ring;
@@ -300,7 +303,11 @@ http_async_tick(void)
         //- rjf: send request
         if(good)
         {
-          WinHttpSendRequest(hRequest, header, header_size, optional, optional_size, optional_size, (DWORD_PTR)req);
+          if(!WinHttpSendRequest(hRequest, header, header_size, optional, optional_size, optional_size, (DWORD_PTR)req))
+          {
+            ins_atomic_u32_eval_assign(&req->status, W32_HTTP_RequestStatus_Failed);
+            ins_atomic_u32_eval_assign(&async_loop_again, 1);
+          }
         }
       }
       
@@ -322,7 +329,11 @@ http_async_tick(void)
       if(req->active && ins_atomic_u32_eval(&req->status) == W32_HTTP_RequestStatus_Sent)
       {
         ins_atomic_u32_eval_assign(&req->status, W32_HTTP_RequestStatus_PendingRecv);
-        WinHttpReceiveResponse(req->hRequest, 0);
+        if(!WinHttpReceiveResponse(req->hRequest, 0))
+        {
+          ins_atomic_u32_eval_assign(&req->status, W32_HTTP_RequestStatus_Failed);
+          ins_atomic_u32_eval_assign(&async_loop_again, 1);
+        }
       }
     }
     lane_sync();
@@ -365,6 +376,12 @@ http_async_tick(void)
                               WINHTTP_NO_HEADER_INDEX);
         }
         
+        // A transport failure can also occur after a successful response header.
+        if(status == W32_HTTP_RequestStatus_Failed)
+        {
+          req->status_code = 0;
+        }
+
         // rjf: join all currently read body contents
         String8 body = str8_list_join(scratch.arena, &req->finished_body_pieces, 0);
         
@@ -434,8 +451,16 @@ http_async_tick(void)
             req->total_response_bytes_sent += (next_off - off);
           }
           
-          // rjf: cancel on no movement
-          if(next_off == off || push_failed)
+          // Publish exactly one terminal record, even when the output ring fills up.
+          if(is_last && !push_failed)
+          {
+            ins_atomic_u32_eval_assign(&req->status, W32_HTTP_RequestStatus_Published);
+          }
+          if(push_failed)
+          {
+            ins_atomic_u32_eval_assign(&async_loop_again, 1);
+          }
+          if(is_last || next_off == off || push_failed)
           {
             break;
           }
@@ -463,7 +488,11 @@ http_async_tick(void)
           arena_pop_to(req->arena, req->arena_start_body_read_pos);
         }
         ins_atomic_u32_eval_assign(&req->status, W32_HTTP_RequestStatus_PendingDataSize);
-        WinHttpQueryDataAvailable(req->hRequest, 0);
+        if(!WinHttpQueryDataAvailable(req->hRequest, 0))
+        {
+          ins_atomic_u32_eval_assign(&req->status, W32_HTTP_RequestStatus_Failed);
+          ins_atomic_u32_eval_assign(&async_loop_again, 1);
+        }
       }
     }
     lane_sync();
@@ -479,7 +508,11 @@ http_async_tick(void)
       {
         req->next_body_piece = push_array(req->arena, U8, req->next_body_piece_size);
         ins_atomic_u32_eval_assign(&req->status, W32_HTTP_RequestStatus_PendingRead);
-        WinHttpReadData(req->hRequest, req->next_body_piece, req->next_body_piece_size, 0);
+        if(!WinHttpReadData(req->hRequest, req->next_body_piece, req->next_body_piece_size, 0))
+        {
+          ins_atomic_u32_eval_assign(&req->status, W32_HTTP_RequestStatus_Failed);
+          ins_atomic_u32_eval_assign(&async_loop_again, 1);
+        }
       }
     }
     lane_sync();
@@ -492,9 +525,7 @@ http_async_tick(void)
     {
       W32_HTTP_Request *req = &w32_http_state->active_requests[idx];
       W32_HTTP_RequestStatus status = ins_atomic_u32_eval(&req->status);
-      if(req->active && req->finished_body_pieces.total_size == 0 && req->next_body_piece_size == 0 &&
-         (status == W32_HTTP_RequestStatus_Done ||
-          status == W32_HTTP_RequestStatus_Failed))
+      if(req->active && status == W32_HTTP_RequestStatus_Published)
       {
         req->active = 0;
         arena_clear(req->arena);
