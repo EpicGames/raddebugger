@@ -3579,13 +3579,15 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
               switch(attrib->val.kind)
               {
                 default:{}break;
+                case DW_FormKind_Block:
+                case DW_FormKind_Block1:
+                case DW_FormKind_Block2:
+                case DW_FormKind_Block4:
                 case DW_FormKind_ExprLoc:
                 {
-                  U64 expr_info_off  = attrib->val.u128.u64[0];
-                  U64 expr_info_size = attrib->val.u128.u64[1];
-                  String8 expr = str8_substr(raw->sec[DW_SectionKind_Info].data, r1u64(expr_info_off, expr_info_off+expr_info_size));
+                  if(attrib->val.string.size == 0) { break; }
                   DW2_LocNode *n = push_array(temp.arena, DW2_LocNode, 1);
-                  n->v.expr = expr;
+                  n->v.expr = attrib->val.string;
                   n->v.range = r1u64(0, max_U64);
                   SLLQueuePush(locs.first, locs.last, n);
                   locs.count += 1;
@@ -3617,7 +3619,8 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                 //- rjf: iterate each frame base location case, or once if there are none,
                 // and convert the location in that context
                 RDIM_LocationCase nil_framebase_loc_case = {0, {0}, {0, max_U64}};
-                for(RDIM_LocationCase *framebase_loc_n = top_parent ? top_parent->framebase_location_cases.first : &nil_framebase_loc_case;
+                RDIM_LocationCase *first_framebase = top_parent ? top_parent->framebase_location_cases.first : 0;
+                for(RDIM_LocationCase *framebase_loc_n = first_framebase ? first_framebase : &nil_framebase_loc_case;
                     framebase_loc_n != 0;
                     framebase_loc_n = framebase_loc_n->next)
                 {
@@ -4291,12 +4294,20 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
                   
                   //- rjf: collect
                   {
-                    RDIM_Rng1U64 voff_range = {range.min - base_vaddr, range.max - base_vaddr};
+                    RDIM_Rng1U64 voff_range = {0, max_U64};
+                    if(range.min != 0 || range.max != max_U64)
+                    {
+                      if(range.max <= base_vaddr) { continue; }
+                      voff_range.min = Max(range.min, base_vaddr) - base_vaddr;
+                      voff_range.max = range.max - base_vaddr;
+                    }
                     if(bytecode_is_framebase_dependent)
                     {
+                      if(first_framebase == 0) { break; }
                       voff_range.min = Max(voff_range.min, framebase_voff_range.min);
                       voff_range.max = Min(voff_range.max, framebase_voff_range.max);
                     }
+                    if(voff_range.min >= voff_range.max) { continue; }
                     rdim_location_case_list_push(arena, dst_locations, loc, voff_range);
                     dst_is_tls_dependent[0] = is_tls_dependent;
                   }

@@ -547,6 +547,7 @@ dw2_read_form_val(DW_Raw *raw, DW2_ParseCtx *ctx, String8 data, U64 off, DW_Form
         off += str8_deserial_read(data, off, &size, bytes_to_read, bytes_to_read);
         val.u128.u64[0] = size;
         val.u128.u64[1] = og_read_off;
+        val.string = str8_substr(data, r1u64(off, off+size));
         off += size;
       }break;
       
@@ -583,8 +584,9 @@ dw2_read_form_val(DW_Raw *raw, DW2_ParseCtx *ctx, String8 data, U64 off, DW_Form
         U64 bytes_read = str8_deserial_read_uleb128(data, off, &size);
         val.u128.u64[0] = og_read_off + bytes_read;
         val.u128.u64[1] = size;
-        val.string = str8_substr(data, r1u64(og_read_off, og_read_off+size));
-        off += size + bytes_read;
+        off += bytes_read;
+        val.string = str8_substr(data, r1u64(off, off+size));
+        off += size;
       }break;
       
       //- rjf: flag present
