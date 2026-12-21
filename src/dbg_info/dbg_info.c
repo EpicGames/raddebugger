@@ -818,6 +818,15 @@ di_async_tick(void)
         //- rjf: calculate thread counts for conversion processes
         if(!og_is_rdi && rdi_is_stale && t->thread_count == 0 && !og_is_downloading)
         {
+          U64 input_size = og_size;
+
+          // TODO: move the debug info infer logic into a common layer
+#if defined(RADBIN_H) && OS_LINUX
+          if(og_is_good)
+          {
+            input_size += rb_elf_debug_file_size(og_path);
+          }
+#endif
           U64 thread_count = 1;
           U64 max_thread_count = get_system_info()->logical_processor_count/2;
           if(priority_idx > 0)
@@ -826,11 +835,15 @@ di_async_tick(void)
           }
           {
             if(0){}
-            else if(og_size <= MB(4))   {thread_count = 1;}
-            else if(og_size <= MB(256)) {thread_count = max_thread_count/4;}
-            else if(og_size <= MB(512)) {thread_count = max_thread_count/3;}
-            else if(og_size <= GB(1)) {thread_count = max_thread_count/2;}
+            else if(input_size <= MB(4))   {thread_count = 1;}
+            else if(input_size <= MB(256)) {thread_count = max_thread_count/4;}
+            else if(input_size <= MB(512)) {thread_count = max_thread_count/3;}
+            else if(input_size <= GB(1)) {thread_count = max_thread_count/2;}
             else {thread_count = max_thread_count;}
+          }
+          if(input_size > og_size && input_size > MB(4) && max_thread_count >= 2)
+          {
+            thread_count = Max(2, thread_count);
           }
           thread_count = Max(1, thread_count);
           t->thread_count = thread_count;
