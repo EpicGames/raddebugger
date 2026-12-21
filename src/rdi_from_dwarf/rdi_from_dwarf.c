@@ -2623,6 +2623,20 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             dst_type->direct_type = direct_type;
             dst_type->byte_size   = (direct_type ? direct_type->byte_size : 0);
           }break;
+          case DW_TagKind_UnspecifiedType:
+          {
+            // Preserve producer-specific names as zero-sized aliases of void.
+            RDIM_Type *void_type = d2r_type_from_builtin_kind(RDI_TypeKind_Void);
+            dst_type = void_type;
+            if(name.size != 0 && !str8_match(name, str8_lit("void"), 0))
+            {
+              dst_type = rdim_type_chunk_list_push(arena, &lane_types, lane_types_chunk_count);
+              dst_type->kind        = RDI_TypeKind_Alias;
+              dst_type->name        = name;
+              dst_type->direct_type = void_type;
+              dst_type->byte_size   = 0;
+            }
+          }break;
           case DW_TagKind_BaseType:
           {
             if(0){}

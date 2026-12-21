@@ -204,6 +204,50 @@ Test(d2r_line_file_changes)
   arena_release(convert_arena);
 }
 
+Test(d2r_unspecified_types)
+{
+  DW_Writer *writer = dw_writer_begin(DW_Format_32Bit, DW_Version_5, DW_CompUnitKind_Compile, Arch_x64);
+  dw_writer_tag_begin(writer, DW_TagKind_CompileUnit);
+  dw_writer_push_attrib_string(writer, DW_AttribKind_Name, str8_lit("types.c"));
+  dw_writer_push_attrib_uint(writer, DW_AttribKind_Language, DW_Language_C);
+  String8 names[] = {str8_lit("void"), {0}, str8_lit("Deferred")};
+  String8 aliases[] = {str8_lit("NamedVoid"), str8_lit("Unnamed"), str8_lit("Other")};
+  for EachElement(i, names)
+  {
+    DW_WriterTag *type = dw_writer_tag_begin(writer, DW_TagKind_UnspecifiedType);
+    if(names[i].size) { dw_writer_push_attrib_string(writer, DW_AttribKind_Name, names[i]); }
+    dw_writer_tag_end(writer);
+    dw_writer_tag_begin(writer, DW_TagKind_Typedef);
+    dw_writer_push_attrib_string(writer, DW_AttribKind_Name, aliases[i]);
+    dw_writer_push_attrib_ref(writer, DW_AttribKind_Type, type);
+    dw_writer_tag_end(writer);
+  }
+  dw_writer_tag_end(writer);
+  DW_Raw raw = dw_input_from_writer_sections(arena, writer);
+  dw_writer_end(&writer);
+
+  Arena *convert_arena = arena_alloc();
+  RDIM_BakeParams result = d2rt_convert_lines(convert_arena, raw);
+  RDIM_Type *targets[ArrayCount(aliases)] = {0};
+  for EachNode(chunk, RDIM_TypeChunkNode, result.types.first)
+  {
+    for EachIndex(idx, chunk->count)
+    {
+      RDIM_Type *type = &chunk->v[idx];
+      for EachElement(i, aliases)
+      {
+        if(str8_match(type->name, aliases[i], 0)) { targets[i] = type->direct_type; }
+      }
+    }
+  }
+  TestCheck(targets[0] && targets[0]->kind == RDI_TypeKind_Void);
+  TestCheck(targets[1] == targets[0]);
+  TestCheck(targets[2] && targets[2]->kind == RDI_TypeKind_Alias);
+  TestCheck(str8_match(targets[2]->name, names[2], 0));
+  TestCheck(targets[2]->direct_type == targets[0] && targets[2]->byte_size == 0);
+  arena_release(convert_arena);
+}
+
 Test(d2r_fold_inlined_lines)
 {
   DW_Writer *writer = dw_writer_begin(DW_Format_32Bit, DW_Version_5, DW_CompUnitKind_Compile, Arch_x64);
