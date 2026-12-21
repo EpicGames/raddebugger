@@ -288,7 +288,7 @@ eh_read_cie(String8 data, U64 off, DW_Format fmt, Arch arch, U64 pc, EH_PtrCtx *
   cie_out->address_size          = byte_size_from_arch(arch);
   cie_out->segment_selector_size = 0;
   cie_out->ext[EH_CIE_Ext_LSDAEnc]    = EH_PtrEnc_Omit;
-  cie_out->ext[EH_CIE_Ext_AddrEnc]    = EH_PtrEnc_Omit;
+  cie_out->ext[EH_CIE_Ext_AddrEnc]    = EH_PtrEnc_Ptr;
   cie_out->ext[EH_CIE_Ext_HandlerEnc] = EH_PtrEnc_Omit;
   if(aug.flags & EH_AugFlag_HasLSDA)
   {
