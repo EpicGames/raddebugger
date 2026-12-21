@@ -656,7 +656,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
   B32 make_inline_sites     = make_procedures && make_scopes && !!(params->subset_flags & RDIM_SubsetFlag_InlineLineInfo);
   B32 fold_inlined_lines    = make_line_tables && (params->fold_inlined_lines || make_inline_sites);
  
-  // detect address-only output (Breakpad/stripped) and skip procedures without valid ranges
+  // detect address-only output (Breakpad/stripped)
   B32 prune_dead_output = (make_procedures && make_namespaces &&
                            !make_types && !make_locals && !make_global_vars && !make_thread_vars &&
                            !(params->subset_flags & (RDIM_SubsetFlag_NameMaps|RDIM_SubsetFlag_Constants)));
@@ -3358,6 +3358,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
       U64                    name_ref_offs[3];
       RDIM_LocationCaseList  framebase_location_cases;
       B32                    in_inlined_subroutine;
+      B32                    in_abstract_subprogram;
     };
     D2R_ParentNode *free_parent = 0;
 
@@ -4337,7 +4338,8 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             {
               if(make_procedures)
               {
-                if(!is_decl && (!prune_dead_output || ranges.count != 0))
+                // abstract subprograms provide names and types for concrete inline sites
+                if(!is_decl && ranges.count != 0)
                 {
                   U64          scope_chunk_count = Min(chunk_count, Max(16, dst_artifacts->scopes.total_count));
                   U64          proc_chunk_count  = Min(chunk_count, Max(16, dst_artifacts->procedures.total_count));
@@ -4444,7 +4446,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             case DW_TagKind_Variable:
             case DW_TagKind_FormalParameter:
             {
-              if(make_locals)
+              if(make_locals && !(top_parent && top_parent->in_abstract_subprogram))
               {
                 if(name.size != 0)
                 {
@@ -4492,8 +4494,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             //- rjf: lexical blocks (scopes)
             case DW_TagKind_LexicalBlock:
             {
-              if(make_lexical_scopes && (!prune_dead_output ||
-                                         (ranges.count != 0 && top_parent != 0 && top_parent->scope != 0)))
+              if(make_lexical_scopes && top_parent != 0 && top_parent->scope != 0 && (!prune_dead_output || ranges.count != 0))
               {
                 U64 scope_chunk_count = Min(chunk_count, Max(16, dst_artifacts->scopes.total_count));
                 RDIM_Scope *scope = rdim_scope_chunk_list_push(arena, &dst_artifacts->scopes, scope_chunk_count);
@@ -4745,7 +4746,13 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
             }
             n->tag_kind            = tag.kind;
             n->info_off            = start_off;
-            n->scope               = new_scope_open ? new_scope_open : top_parent ? top_parent->scope : 0;
+            n->in_abstract_subprogram = (tag.kind == DW_TagKind_SubProgram ? new_scope_open == 0 :
+                                         top_parent != 0 && top_parent->in_abstract_subprogram);
+            n->scope = new_scope_open;
+            if(!n->scope && top_parent && !n->in_abstract_subprogram)
+            {
+              n->scope = top_parent->scope;
+            }
             n->container_type      = new_scope_open ? 0 : container_type;
             n->container_namespace = new_scope_open ? 0 : container_namespace;
             n->name_context          = name_context;
