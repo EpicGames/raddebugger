@@ -1481,6 +1481,7 @@ d2r_convert(Arena *arena, D2R_ConvertParams *params)
 
             // rjf: determine if we need this tag's hash
             B32 need_tag_hash = (tag.kind == DW_TagKind_ArrayType ||
+                                 tag.kind == DW_TagKind_SubrangeType ||
                                  tag.kind == DW_TagKind_ClassType ||
                                  tag.kind == DW_TagKind_EnumerationType ||
                                  tag.kind == DW_TagKind_PointerType ||
