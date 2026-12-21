@@ -24,6 +24,7 @@ rd_code_view_init(RD_CodeViewState *cv)
 internal void
 rd_code_view_build(Arena *arena, RD_CodeViewState *cv, RD_CodeViewBuildFlags flags, Rng2F32 rect, U128 text_hash, String8 text_data, TXT_TextInfo *text_info, DASM_LineArray *dasm_lines, Rng1U64 dasm_vaddr_range, DI_Key dasm_dbgi_key)
 {
+  (void)text_hash;
   ProfBeginFunction();
   Temp scratch = scratch_begin(&arena, 1);
   
@@ -569,36 +570,18 @@ rd_code_view_build(Arena *arena, RD_CodeViewState *cv, RD_CodeViewBuildFlags fla
         String8 dbgi_path = dbg_path->string;
         DI_Key dbgi_key = d_dbgi_key_from_debug_info_path(dbg_path);
         D_LineList lines = d_lines_from_dbgi_key_path_voff(scratch.arena, dbgi_key, dbgi_path, rip_voff);
-        String8 file_checksums[RDI_ChecksumKind_COUNT] = {0};
         for(D_LineNode *n = lines.first; n != 0; n = n->next)
         {
           if(visible_line_num_range.min <= n->v.pt.line && n->v.pt.line <= visible_line_num_range.max)
           {
-            B32 matches_file = 0;
-            if(!matches_file)
-            {
-              if(file_checksums[n->v.checksum_kind].size == 0)
-              {
-                file_checksums[n->v.checksum_kind] = rd_checksum_value_from_hash_kind(scratch.arena, text_hash, n->v.checksum_kind);
-              }
-              String8 file_checksum = file_checksums[n->v.checksum_kind];
-              String8 file_checksum_expected = n->v.checksum_value;
-              matches_file = str8_match(file_checksum, file_checksum_expected, 0);
-            }
-            if(!matches_file) for(String8Node *override_n = file_path_possible_overrides.first;
-                                  override_n != 0;
-                                  override_n = override_n->next)
+            for EachNode(override_n, String8Node, file_path_possible_overrides.first)
             {
               if(path_match_normalized(n->v.file_path, override_n->string))
               {
-                matches_file = 1;
+                U64 slice_line_idx = n->v.pt.line-visible_line_num_range.min;
+                d_entity_list_push(scratch.arena, &code_slice_params.line_ips[slice_line_idx], thread);
                 break;
               }
-            }
-            if(matches_file)
-            {
-              U64 slice_line_idx = n->v.pt.line-visible_line_num_range.min;
-              d_entity_list_push(scratch.arena, &code_slice_params.line_ips[slice_line_idx], thread);
             }
           }
         }
