@@ -20,37 +20,24 @@ eh_uwnd_step(Arch arch, MemoryMap *memory_map, UWND_ModuleInfo *module_info, U64
     U64 fde_vaddr = 0;
     if(header->version == 1 && header->fde_count != 0)
     {
-      // rjf: binary search to find FDE number
       U64 fde_num = 0;
+      U64 opl_idx = header->fde_count;
+      while(fde_num < opl_idx)
       {
-        U64 min_idx = 0;
-        U64 max_idx = header->fde_count-1;
-        for(;min_idx <= max_idx;)
+        U64 mid_idx = fde_num + (opl_idx - fde_num) / 2;
+        U64 mid_pc_off = mid_idx*header->entry_byte_size;
+        U64 mid_pc = 0;
+        eh_read_ptr(header->table, mid_pc_off, ptr_ctx->pc_vaddr + mid_pc_off, ptr_ctx, header->table_enc, &mid_pc);
+        if(mid_pc > pc)
         {
-          U64 mid_idx = min_idx + (max_idx - min_idx) / 2;
-          U64 mid_pc_off = mid_idx*header->entry_byte_size;
-          U64 mid_pc = 0;
-          eh_read_ptr(header->table, mid_pc_off, ptr_ctx->pc_vaddr + mid_pc_off, ptr_ctx, header->table_enc, &mid_pc);
-          if(mid_pc > pc)
-          {
-            max_idx = mid_idx - 1;
-          }
-          else if(mid_pc < pc)
-          {
-            min_idx = mid_idx + 1;
-          }
-          else
-          {
-            fde_num = mid_idx + 1;
-            break;
-          }
+          opl_idx = mid_idx;
         }
-        if(fde_num == 0)
+        else
         {
-          fde_num = min_idx > 0 ? min_idx : 1;
+          fde_num = mid_idx + 1;
         }
       }
-      
+
       // rjf: FDE number -> FDE vaddr
       if(0 < fde_num && fde_num <= header->fde_count)
       {
@@ -191,7 +178,12 @@ eh_uwnd_step(Arch arch, MemoryMap *memory_map, UWND_ModuleInfo *module_info, U64
     U64 reg_count = dw_reg_count_from_arch(arch);
     DW_CFIRow cfi_row = {0};
     cfi_row.reg_rules = push_array(scratch.arena, DW_UnwindRule, reg_count);
-    if(!done && contains_1u64(fde.pc_range, pc))
+    if(!done && !contains_1u64(fde.pc_range, pc))
+    {
+      done = 1;
+      result.status = UWND_StepStatus_Error;
+    }
+    if(!done)
     {
       U64 code_align_factor = cie.code_align_factor;
       S64 data_align_factor = cie.data_align_factor;
