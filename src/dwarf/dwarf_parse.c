@@ -1969,10 +1969,19 @@ dw2_loclist_from_form_val(Arena *arena, DW2_ParseCtx *ctx, DW_Raw *raw, DW2_Form
           loclist_off = form_val.u128.u64[0];
         }break;
         case DW_FormKind_LocListx:
-        if(ctx->loclists_table != 0)
         {
-          U64 loclist_off_idx = form_val.u128.u64[0];
-          dw2_try_offset_from_table_idx(ctx->loclists_table, loclist_off_idx, &loclist_off);
+          DW2_OffsetTable *table = ctx->loclists_table;
+          U64 rel_off = 0;
+          if(!table || !dw2_try_offset_from_table_idx(table, form_val.u128.u64[0], &rel_off))
+          {
+            return result;
+          }
+          U64 base_off = (U64)((U8 *)table->entries - data.str);
+          if(base_off >= data.size || rel_off >= data.size - base_off)
+          {
+            return result;
+          }
+          loclist_off = base_off + rel_off;
         }break;
       }
       
@@ -2081,18 +2090,23 @@ dw2_loclist_from_form_val(Arena *arena, DW2_ParseCtx *ctx, DW_Raw *raw, DW2_Form
           }break;
         }
         
-        // rjf: read expression
+        // consume the expression even if an address index could not be resolved
         String8 expr = {0};
-        if(good_loc && lle_kind != DW_LLE_BaseAddress && lle_kind != DW_LLE_BaseAddressx)
+        B32 has_expr = (lle_kind == DW_LLE_StartxEndx || lle_kind == DW_LLE_StartxLength ||
+                        lle_kind == DW_LLE_OffsetPair || lle_kind == DW_LLE_DefaultLocation ||
+                        lle_kind == DW_LLE_StartEnd || lle_kind == DW_LLE_StartLength);
+        if(has_expr)
         {
           U64 expr_size = 0;
-          off += str8_deserial_read_uleb128(data, off, &expr_size);
+          U64 bytes_read = str8_deserial_read_uleb128(data, off, &expr_size);
+          off += bytes_read;
+          if(bytes_read == 0 || expr_size > data.size - off) { break; }
           expr = str8_substr(data, r1u64(off, off+expr_size));
           off += expr_size;
         }
-        
+
         // rjf: add range
-        if(good_loc)
+        if(good_loc && has_expr)
         {
           DW2_LocNode *n = push_array(arena, DW2_LocNode, 1);
           n->v.range = range;
