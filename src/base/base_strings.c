@@ -1659,6 +1659,7 @@ str8_path_list_resolve_dots_in_place(String8List *path, PathStyle style)
     // handlers:
     save_with_stack:
     {
+      String8Node *prev = path->last;
       str8_list_push_node(path, node);
       String8MetaNode *stack_node = free_meta_node;
       if(stack_node != 0)
@@ -1670,7 +1671,7 @@ str8_path_list_resolve_dots_in_place(String8List *path, PathStyle style)
         stack_node = push_array_no_zero(scratch.arena, String8MetaNode, 1);
       }
       SLLStackPush(stack, stack_node);
-      stack_node->node = node;
+      stack_node->node = prev;
       continue;
     }
     
@@ -1683,16 +1684,17 @@ str8_path_list_resolve_dots_in_place(String8List *path, PathStyle style)
     eliminate_stack_top:
     {
       path->node_count -= 1;
-      path->total_size -= stack->node->string.size;
-      SLLStackPop(stack);
-      if(stack == 0)
+      path->total_size -= path->last->string.size;
+      path->last = stack->node;
+      if(path->last != 0)
       {
-        path->last = path->first;
+        path->last->next = 0;
       }
       else
       {
-        path->last = stack->node;
+        path->first = 0;
       }
+      SLLStackPop(stack);
       continue;
     }
     
