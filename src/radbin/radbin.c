@@ -882,30 +882,6 @@ rb_breakpad_elf_text_identifier(String8 data, ELF_Bin *bin, U8 identifier[16])
 }
 
 internal B32
-rb_elf_symbol_is_code(ELF_Bin *bin, ELF_Symbol *symbol)
-{
-  B32         result = 0;
-  ELF_Sym64  *raw    = &symbol->raw;
-  ELF_SymBind bind   = ELF_ST_BIND(raw->st_info);
-  ELF_SymType type   = ELF_ST_TYPE(raw->st_info);
-  if (symbol->name_valid && symbol->name.size != 0 &&
-      (bind == ELF_SymBind_Local || bind == ELF_SymBind_Global || bind == ELF_SymBind_Weak) &&
-      (type == ELF_SymType_Func || type == ELF_SymType_GNU_IFunc ||
-       (type == ELF_SymType_NoType && (bind == ELF_SymBind_Global || bind == ELF_SymBind_Weak))) &&
-      raw->st_shndx != ELF_SectionIndex_Undef && raw->st_shndx < ELF_SectionIndex_LoReserve &&
-      raw->st_shndx < bin->shdrs.count) {
-    ELF_Shdr64 *section = &bin->shdrs.v[raw->st_shndx];
-    U64         flags   = ELF_Shf_Alloc | ELF_Shf_ExecInstr;
-    if ((section->sh_flags & flags) == flags && section->sh_size != 0 &&
-        section->sh_size <= max_U64 - section->sh_addr && raw->st_value >= section->sh_addr) {
-      U64 off = raw->st_value - section->sh_addr;
-      result = off < section->sh_size && raw->st_size <= section->sh_size - off;
-    }
-  }
-  return result;
-}
-
-internal B32
 rb_macho_symbol_is_code(MACHO_Bin *bin, MACHO_Symbol *symbol)
 {
   // ignore STABS, undefined, absolute, indirect, and non-instruction symbols
@@ -1043,7 +1019,7 @@ rb_breakpad_public_records(Arena      *arena,
     for EachElement(source_idx, sources) {
       for EachIndex(idx, source_counts[source_idx]) {
         B32 is_code = exe->format == RB_FileFormat_ELF
-          ? rb_elf_symbol_is_code(&sources[source_idx]->elf, &elf_symbols[source_idx].v[idx])
+          ? e2r_symbol_is_code(&sources[source_idx]->elf, &elf_symbols[source_idx].v[idx])
           : rb_macho_symbol_is_code(&sources[source_idx]->macho, &macho_symbols[source_idx].v[idx]);
         if ( ! is_code) {
           continue;
@@ -1141,10 +1117,12 @@ rb_pdb_guid_age_arch(RB_File *pdb, Guid *out_guid, U32 *out_age, Arch *out_arch)
 }
 
 internal RB_SelectedInputs
-rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf, B32 force)
+rb_select_inputs(RB_FileList *input_files_from_format_table, RB_OutputKind output_kind, B32 force)
 {
   RB_SelectedInputs result = {0};
   
+  B32 allow_no_dwarf = output_kind == RB_OutputKind_Breakpad || output_kind == RB_OutputKind_Stripped;
+
   // Mach-O (thin / dSYM / .dSYM.zip)
   if (input_files_from_format_table[RB_FileFormat_Macho].count != 0) {
     B32 supported = 1;
@@ -1245,7 +1223,7 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
     goto done;
   }
   
-  // ELF (embedded DWARF, split .debug, or stripped image for Breakpad PUBLIC)
+  // ELF (embedded DWARF, split .debug, or stripped image with code symbols)
   RB_File *elf_exe = 0;
   RB_File *elf_dbg = 0;
   for EachNode(n, RB_FileNode, input_files_from_format_table[RB_FileFormat_ELF].first) {
@@ -1260,7 +1238,9 @@ rb_select_inputs(RB_FileList *input_files_from_format_table, B32 allow_no_dwarf,
     }
   }
   // a linked image without DWARF can still provide PUBLIC symbols
-  if (elf_exe != 0 && elf_dbg == 0 && allow_no_dwarf) {
+  if (elf_exe != 0 && elf_dbg == 0 &&
+      (allow_no_dwarf || (output_kind == RB_OutputKind_RDI &&
+                          (elf_exe->elf.hdr.e_type == ELF_Type_Exec || elf_exe->elf.hdr.e_type == ELF_Type_Dyn)))) {
     elf_dbg = elf_exe;
   }
   if (elf_exe != 0 && elf_dbg != 0) {
@@ -3152,7 +3132,7 @@ rb_thread_entry_point(void *p)
       
       // select exe/dbg inputs up front for converters and Breakpad
       B32               force    = cmd_line_has_flag(cmdline, s("force"));
-      RB_SelectedInputs selected = rb_select_inputs(input_files_from_format_table, breakpad_subset, force);
+      RB_SelectedInputs selected = rb_select_inputs(input_files_from_format_table, output_kind, force);
       if (selected.error.size != 0) {
         if (lane_idx() == 0) {
           log_user_errorf("%S", selected.error);
@@ -3243,6 +3223,23 @@ rb_thread_entry_point(void *p)
           lane_sync_u64(&dwarf_convert_params, 0);
           
           ProfScope("Convert DWARF") dwarf_bake_params = d2r_convert(conversion_arena, dwarf_convert_params);
+          if (output_kind == RB_OutputKind_RDI && exe_file->format == RB_FileFormat_ELF &&
+              (subset_flags & (RDIM_SubsetFlag_Procedures|RDIM_SubsetFlag_ProcedureNameMap)) &&
+              (exe_file->elf.hdr.e_type == ELF_Type_Exec || exe_file->elf.hdr.e_type == ELF_Type_Dyn)) {
+            lane_sync();
+            if (lane_idx() == 0) ProfScope("Convert ELF code symbols") {
+              Temp temp = scratch_begin(&conversion_arena, 1);
+              RB_File *files[] = {exe_file, dbg_file};
+              E2R_SymbolSource sources[ArrayCount(files)] = {0};
+              U64 source_count = exe_file == dbg_file ? 1 : 2;
+              for EachIndex(i, source_count) {
+                sources[i].bin = &files[i]->elf;
+                sources[i].symbols = elf_symbols_from_bin(temp.arena, files[i]->data, sources[i].bin);
+              }
+              e2r_add_public_procedures(conversion_arena, &dwarf_bake_params, dwarf_convert_params->base_vaddr, sources, source_count);
+              scratch_end(temp);
+            }
+          }
           convert_done = 1;
         }
         
