@@ -349,3 +349,50 @@ TEST(hash_map)
     T_Ok(hash_map_search_string_raw(&hm, str8_lit("/MNT/devel")) == &bar);
   }
 }
+
+TEST(path_relative_dst_from_absolute_dst_src)
+{
+  // same folder without trailing slash
+  {
+    String8 rel = path_relative_dst_from_absolute_dst_src(arena, str8_lit("C:/devel/project"), str8_lit("C:/devel/project"));
+    T_Ok(str8_match(rel, str8_lit("."), 0));
+  }
+  
+  // same folder with trailing slash
+  {
+    String8 rel = path_relative_dst_from_absolute_dst_src(arena, str8_lit("C:/devel/project/"), str8_lit("C:/devel/project"));
+    T_Ok(str8_match(rel, str8_lit("."), 0));
+  }
+  
+  // same posix-style folder
+  {
+    String8 rel = path_relative_dst_from_absolute_dst_src(arena, str8_lit("/home/user/project"), str8_lit("/home/user/project"));
+    T_Ok(str8_match(rel, str8_lit("."), 0));
+  }
+  
+#if OS_WINDOWS
+  // same folder differing in case and slash style
+  {
+    String8 rel = path_relative_dst_from_absolute_dst_src(arena, str8_lit("c:\\DEVEL\\project"), str8_lit("C:/devel/project"));
+    T_Ok(str8_match(rel, str8_lit("."), 0));
+  }
+#endif
+  
+  // file inside src folder
+  {
+    String8 rel = path_relative_dst_from_absolute_dst_src(arena, str8_lit("C:/devel/project/main.c"), str8_lit("C:/devel/project"));
+    T_Ok(str8_match(rel, str8_lit("main.c"), 0));
+  }
+  
+  // sibling file
+  {
+    String8 rel = path_relative_dst_from_absolute_dst_src(arena, str8_lit("C:/devel/other/main.c"), str8_lit("C:/devel/project"));
+    T_Ok(str8_match(rel, str8_lit("../other/main.c"), 0));
+  }
+  
+  // unrelated root keeps absolute path
+  {
+    String8 rel = path_relative_dst_from_absolute_dst_src(arena, str8_lit("D:/other/main.c"), str8_lit("C:/devel/project"));
+    T_Ok(str8_match(rel, str8_lit("D:/other/main.c"), 0));
+  }
+}

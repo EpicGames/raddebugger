@@ -1790,6 +1790,25 @@ path_relative_dst_from_absolute_dst_src(Arena *arena, String8 dst, String8 src)
   String8 dst_folder = str8_chop_last_slash(dst);
   String8List src_folders = str8_split_path(scratch.arena, src_folder);
   String8List dst_folders = str8_split_path(scratch.arena, dst_folder);
+  String8List dst_all_folders = str8_split_path(scratch.arena, dst);
+  
+  // rjf: if dst and src refer to the same folder, return "."
+  StringMatchFlags match_flags = path_match_flags_from_os(OperatingSystem_CURRENT);
+  B32 same_folder = 0;
+  if(src_folders.node_count != 0 && dst_all_folders.node_count == src_folders.node_count)
+  {
+    same_folder = 1;
+    for(String8Node *src_n = src_folders.first, *dst_n = dst_all_folders.first;
+        src_n != 0 && dst_n != 0;
+        src_n = src_n->next, dst_n = dst_n->next)
+    {
+      if(!str8_match(src_n->string, dst_n->string, match_flags))
+      {
+        same_folder = 0;
+        break;
+      }
+    }
+  }
   
   // rjf: count # of backtracks to get from src -> dest
   U64 num_backtracks = src_folders.node_count;
@@ -1797,7 +1816,7 @@ path_relative_dst_from_absolute_dst_src(Arena *arena, String8 dst, String8 src)
       src_n != 0 && bp_n != 0;
       src_n = src_n->next, bp_n = bp_n->next)
   {
-    if(str8_match(src_n->string, bp_n->string, path_match_flags_from_os(OperatingSystem_CURRENT)))
+    if(str8_match(src_n->string, bp_n->string, match_flags))
     {
       num_backtracks -= 1;
     }
@@ -1811,7 +1830,11 @@ path_relative_dst_from_absolute_dst_src(Arena *arena, String8 dst, String8 src)
   // if getting to `dst` from `src` requires erasing the entire `src`, then the
   // only possible way to get to `dst` from `src` is via absolute path.
   String8 dst_path = {0};
-  if(num_backtracks >= src_folders.node_count)
+  if(same_folder)
+  {
+    dst_path = str8_lit(".");
+  }
+  else if(num_backtracks >= src_folders.node_count)
   {
     dst_path = dst;
   }
