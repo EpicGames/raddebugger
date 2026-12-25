@@ -349,3 +349,25 @@ TEST(hash_map)
     T_Ok(hash_map_search_string_raw(&hm, str8_lit("/MNT/devel")) == &bar);
   }
 }
+
+TEST(arena_large_block_alignment)
+{
+  struct { U64 align; U64 size; } cases[] = {
+    { 256,  KB(68) - 192 },
+    { 512,  KB(68) - 200 },
+    { 4096, KB(64) - 256 },
+    { 4096, KB(64) + 100 },
+  };
+  for EachElement(i, cases) {
+    U64 align = cases[i].align;
+    U64 size  = cases[i].size;
+    Arena *a = arena_alloc(.reserve_size = KB(64), .commit_size = KB(64));
+    U8 *ptr = arena_push(a, size, align, 1);
+    T_Ok(ptr != 0);
+    T_Ok(((U64)ptr % align) == 0);
+    T_Ok(a->current->pos <= a->current->cmt && a->current->cmt <= a->current->res);
+    MemorySet(ptr, 0xAB, size);
+    T_Ok(ptr[0] == 0xAB && ptr[size - 1] == 0xAB);
+    arena_release(a);
+  }
+}

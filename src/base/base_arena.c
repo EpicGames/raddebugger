@@ -251,10 +251,11 @@ arena_push(Arena *arena, U64 size, U64 align, B32 zero)
     {
       U64 res_size = arena->res_size;
       U64 cmt_size = arena->cmt_size;
-      if(size + ARENA_HEADER_SIZE > res_size)
+      U64 needed_size = AlignPow2(ARENA_HEADER_SIZE, align) + size;
+      if(needed_size > res_size)
       {
-        res_size = AlignPow2(size + ARENA_HEADER_SIZE, align);
-        cmt_size = AlignPow2(size + ARENA_HEADER_SIZE, align);
+        res_size = AlignPow2(needed_size, align);
+        cmt_size = AlignPow2(needed_size, align);
       }
       new_block = arena_alloc(.reserve_size = res_size,
                               .commit_size  = cmt_size,
