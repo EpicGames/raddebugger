@@ -5037,6 +5037,7 @@ d_ctrl_thread__open_crash_dump(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
   U64 exception_vaddr = 0;
   U32 exception_thread_id = 0;
   U32 exception_code = 0;
+  U64 exception_context_foff = 0;
   {
     ////////////////////////////
     //- rjf: try minidump parse -> construct events for entity creation
@@ -5139,6 +5140,13 @@ d_ctrl_thread__open_crash_dump(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
                 exception_vaddr = stream.exception.exception_addr;
                 exception_thread_id = stream.thread_id;
                 exception_code = stream.exception.exception_code;
+                if(stream.thread_context.data_size != 0 &&
+                   stream.thread_context.foff != 0 &&
+                   stream.thread_context.foff <= data.size &&
+                   stream.thread_context.data_size <= data.size - stream.thread_context.foff)
+                {
+                  exception_context_foff = stream.thread_context.foff;
+                }
               }break;
             }
           }
@@ -5204,7 +5212,8 @@ d_ctrl_thread__open_crash_dump(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
           D_Handle thread_handle = d_dump_handle_make(D_ServerID_LocalHost, d_ctrl_state->ctrl_thread_dump_handle_id_gen);
           dump_threads[idx].thread_handle = thread_handle;
           dump_threads[idx].id = thread->id;
-          dump_threads[idx].context_foff = thread->thread_context.foff;
+          B32 is_exception_thread = (thread->id == exception_thread_id && exception_context_foff != 0);
+          dump_threads[idx].context_foff = is_exception_thread ? exception_context_foff : thread->thread_context.foff;
           U64 slot_idx = u64_hash_from_str8(str8_struct(&thread->id))%dump_thread_from_id_slots_count;
           DumpThreadNode *n = push_array(scratch.arena, DumpThreadNode, 1);
           n->v = &dump_threads[idx];
