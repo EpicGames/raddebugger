@@ -14424,6 +14424,11 @@ rd_frame(void)
             if(!file_is_okay)
             {
               log_user_errorf("\"%S\" appears to refer to an existing file which is not a RADDBG config file. This would overwrite the file.", file_path);
+              if(kind == RD_CmdKind_OpenProject && path_match_normalized(rd_state->project_path, file_path))
+              {
+                arena_clear(rd_state->project_path_arena);
+                rd_state->project_path = str8_zero();
+              }
             }
             
             //- rjf: eliminate all old state under this file tree
