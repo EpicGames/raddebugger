@@ -1474,7 +1474,7 @@ pdb_has_file_ref(String8 msf_data, String8List file_list, MSF_RawStreamTable *st
           String8 stored_string = pdb_strtbl_string_from_index(strtbl, idx);
           for(String8Node *file_n = file_list.first; file_n != 0; file_n = file_n->next)
           {
-            if(str8_match(file_n->string, stored_string, StringMatchFlag_CaseInsensitive|StringMatchFlag_SlashInsensitive))
+            if(path_match_normalized(file_n->string, stored_string))
             {
               has_ref = 1;
               goto dbl_break;

@@ -185,3 +185,51 @@ Test(p2r_determinism)
     TestCheck(mismatch_num == 0);
   }
 }
+
+Test(pdb_has_file_ref_normalized)
+{
+  MSF_Context *msf = msf_alloc(4096, 1);
+  msf_stream_alloc(msf); // stream 0: old directory
+  MSF_StreamNumber info_sn = msf_stream_alloc(msf); // stream 1: PDB_FixedStream_Info
+  TestCheck(info_sn == PDB_FixedStream_Info);
+
+  Guid guid = {0};
+  PDB_InfoContext *info = pdb_info_alloc(1, 0, guid);
+  pdb_strtab_add(&info->strtab, s("C:\\repro\\build\\..\\main.jai"));
+  pdb_strtab_add(&info->strtab, s("/unix/repro/./sub/../util.c"));
+  pdb_info_build(info, msf, info_sn);
+  pdb_info_release(&info);
+
+  msf_build(msf);
+  String8List pages = msf_get_page_data_nodes(arena, msf);
+  String8 msf_data = str8_list_join(arena, &pages, 0);
+  msf_release(msf);
+
+  MSF_RawStreamTable *st = msf_raw_stream_table_from_data(arena, msf_data);
+  TestCheck(st != 0);
+
+  // Normalized Windows path matches PDB path containing ..
+  {
+    String8List files = {0};
+    str8_list_push(arena, &files, s("C:/repro/main.jai"));
+    TestCheck(pdb_has_file_ref(msf_data, files, st));
+  }
+  // Case-insensitive + backslash variant
+  {
+    String8List files = {0};
+    str8_list_push(arena, &files, s("c:\\REPRO\\main.jai"));
+    TestCheck(pdb_has_file_ref(msf_data, files, st));
+  }
+  // Unix path with . and .. segments in PDB
+  {
+    String8List files = {0};
+    str8_list_push(arena, &files, s("/unix/repro/util.c"));
+    TestCheck(pdb_has_file_ref(msf_data, files, st));
+  }
+  // Non-matching path
+  {
+    String8List files = {0};
+    str8_list_push(arena, &files, s("C:/repro/other.jai"));
+    TestCheck(!pdb_has_file_ref(msf_data, files, st));
+  }
+}
