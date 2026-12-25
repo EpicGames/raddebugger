@@ -5156,7 +5156,7 @@ d_ctrl_thread__open_crash_dump(DMN_CtrlCtx *ctrl_ctx, D_Msg *msg)
           U64 foff = memories64_base_foff;
           for EachIndex(idx, memories64_count)
           {
-            memory_ranges[memories_count + idx].base_vaddr = memories64[memories_count + idx].start_of_memory_range;
+            memory_ranges[memories_count + idx].base_vaddr = memories64[idx].start_of_memory_range;
             memory_ranges[memories_count + idx].foff_range = r1u64(foff, foff+memories64[idx].size);
             foff += memories64[idx].size;
           }
