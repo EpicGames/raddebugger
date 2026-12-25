@@ -14477,7 +14477,7 @@ rd_frame(void)
             }
             
             //- rjf: if config did not open any windows for the user, then we need to open a sensible default
-            if(file_is_okay && kind == RD_CmdKind_OpenUser)
+            if(kind == RD_CmdKind_OpenUser)
             {
               CFG_NodePtrList all_user_windows = cfg_node_child_list_from_string(scratch.arena, file_root, str8_lit("window"));
               if(all_user_windows.count == 0)
@@ -14500,7 +14500,7 @@ rd_frame(void)
             }
             
             //- rjf: if config did not define any keybindings for the user, then we need to build a sensible default
-            if(file_is_okay && kind == RD_CmdKind_OpenUser)
+            if(kind == RD_CmdKind_OpenUser)
             {
               CFG_NodePtrList all_keybindings = cfg_node_child_list_from_string(scratch.arena, file_root, str8_lit("keybindings"));
               if(all_keybindings.count == 0)
